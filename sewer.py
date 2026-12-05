@@ -2,8 +2,12 @@ from enum import Enum
 from dataclasses import dataclass
 
 class SewerTile(Enum):
-    DRAIN = 0
-    PIPE = 1
+    NULL = 0
+    DRAIN = 1
+    PIPE = 2
+
+    def __repr__(self):
+        return str(self.value)
 
 @dataclass
 class PipeInfo():

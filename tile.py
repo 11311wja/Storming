@@ -16,4 +16,7 @@ class TileData:
     usable: bool = False
 
     def __str__(self):
-        return f"{self.tile_type}"
+        return str(self.elevation)
+
+    def __repr__(self):
+        return str(self.elevation)
