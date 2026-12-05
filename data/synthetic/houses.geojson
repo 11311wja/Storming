@@ -1,0 +1,15 @@
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32613"}},
+  "features": [
+    {"type": "Feature", "id": "West house", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[500026, 4400074], [500039, 4400074], [500039, 4400085], [500026, 4400085], [500026, 4400074]]]
+    }},
+    {"type": "Feature", "id": "Junction house", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[500071, 4400053], [500080, 4400053], [500080, 4400057], [500071, 4400057], [500071, 4400053]]]
+    }},
+    {"type": "Feature", "id": "East house", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[500087, 4400043], [500100, 4400043], [500100, 4400055], [500087, 4400055], [500087, 4400043]]]
+    }}
+  ]
+}

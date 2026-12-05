@@ -1,0 +1,91 @@
+"""Orchestrate Phase 1 and package the engineering validation results."""
+
+from dataclasses import asdict, dataclass
+
+import numpy as np
+
+from .config import Config
+from .housing import House, connect_houses
+from .rasterization import CellType, RasterizedTerrain, edge_report, rasterize
+from .road_geometry import Road, find_junctions
+from .road_optimization import Profile, fit_profiles, surface_elevation
+from .road_surface import Surface
+from .terrain import Terrain
+
+
+@dataclass(frozen=True)
+class Generation:
+    raster: RasterizedTerrain
+    profiles: list[Profile]
+    report: dict
+
+
+def generate(terrain: Terrain, roads: list[Road], houses: list[House], config: Config) -> Generation:
+    if not roads:
+        raise ValueError("At least one road is required")
+    driveways = connect_houses(houses, roads, config.max_driveway_distance)
+    junctions = find_junctions(roads)
+    surface = Surface(roads, junctions, config)
+    profiles = fit_profiles(terrain, roads, junctions, driveways, surface, config)
+    raster = rasterize(terrain, roads, houses, surface, profiles)
+    edges = edge_report(terrain, roads, surface, profiles, config.edge_jump_threshold)
+
+    connections = {driveway.house.id: driveway for driveway in driveways}
+    house_report = []
+    for house in houses:
+        info = {"id": house.id, "elevation": house.elevation, "elevation_source": house.elevation_source}
+        driveway = connections.get(house.id)
+        if driveway is None:
+            info["driveway"] = None
+        else:
+            x, y = driveway.road_point.coords[0]
+            z = float(surface_elevation(surface, profiles, driveway.road_index, np.array([x]), np.array([y]))[0])
+            rise = house.elevation - z
+            info["driveway"] = {
+                "road": roads[driveway.road_index].id,
+                "road_point": [x, y],
+                "house_point": list(driveway.house_point.coords[0]),
+                "distance": driveway.distance,
+                "road_elevation": z,
+                "rise_to_house": rise,
+                "grade_to_house": rise / driveway.distance if driveway.distance else None,
+            }
+        house_report.append(info)
+
+    junction_report = []
+    for junction in junctions:
+        approaches = []
+        for i, station in zip(junction.roads, junction.stations):
+            approaches.append({
+                "road": roads[i].id,
+                "station": station,
+                "point": list(roads[i].line.interpolate(station).coords[0]),
+                "elevation": float(profiles[i].evaluate(station)),
+            })
+        mismatch = abs(approaches[0]["elevation"] - approaches[1]["elevation"])
+        junction_report.append({"approaches": approaches, "elevation_mismatch": mismatch})
+
+    road_report = [
+        {
+            "id": road.id,
+            "station": profile.station.tolist(),
+            "terrain_elevation": profile.original.tolist(),
+            "road_elevation": profile.elevation.tolist(),
+            "station_grade": profile.grade.tolist(),
+            "interval_curvature": profile.curvature.tolist(),
+            "max_abs_grade": float(np.max(np.abs(profile.grade))),
+            "max_abs_curvature": float(np.max(np.abs(profile.curvature))),
+        }
+        for road, profile in zip(roads, profiles)
+    ]
+    sampled = set(raster.sampled_roads)
+    report = {
+        "config": asdict(config),
+        "road_cells": int(np.count_nonzero(raster.classification == CellType.ROAD)),
+        "roads_without_gridded_surface": [road.id for road in roads if road.id not in sampled],
+        "roads": road_report,
+        "junctions": junction_report,
+        "houses": house_report,
+        "road_edges": edges,
+    }
+    return Generation(raster, profiles, report)

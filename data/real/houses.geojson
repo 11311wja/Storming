@@ -1,0 +1,12 @@
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32613"}},
+  "features": [
+    {"type": "Feature", "id": "Demo northwest", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475931, 4427882], [475944, 4427882], [475944, 4427896], [475931, 4427896], [475931, 4427882]]]
+    }},
+    {"type": "Feature", "id": "Demo southeast", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475986, 4427842], [475999, 4427842], [475999, 4427854], [475986, 4427854], [475986, 4427842]]]
+    }}
+  ]
+}

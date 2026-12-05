@@ -1,0 +1,30 @@
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32613"}},
+  "features": [
+    {"type": "Feature", "id": "Juniper 1", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475917, 4427892], [475927, 4427892], [475927, 4427900], [475917, 4427900], [475917, 4427892]]]
+    }},
+    {"type": "Feature", "id": "Juniper 2", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475935, 4427890], [475946, 4427890], [475946, 4427898], [475935, 4427898], [475935, 4427890]]]
+    }},
+    {"type": "Feature", "id": "Juniper 3", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475978, 4427891], [475989, 4427891], [475989, 4427899], [475978, 4427899], [475978, 4427891]]]
+    }},
+    {"type": "Feature", "id": "Juniper 4", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475999, 4427893], [476010, 4427893], [476010, 4427901], [475999, 4427901], [475999, 4427893]]]
+    }},
+    {"type": "Feature", "id": "Mesa 1", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475915, 4427823], [475926, 4427823], [475926, 4427831], [475915, 4427831], [475915, 4427823]]]
+    }},
+    {"type": "Feature", "id": "Mesa 2", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475936, 4427826], [475946, 4427826], [475946, 4427834], [475936, 4427834], [475936, 4427826]]]
+    }},
+    {"type": "Feature", "id": "Mesa 3", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[475979, 4427823], [475990, 4427823], [475990, 4427831], [475979, 4427831], [475979, 4427823]]]
+    }},
+    {"type": "Feature", "id": "Mesa 4", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[476000, 4427826], [476011, 4427826], [476011, 4427834], [476000, 4427834], [476000, 4427826]]]
+    }}
+  ]
+}
