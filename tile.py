@@ -11,7 +11,7 @@ class TileType(Enum):
 
 @dataclass()
 class TileData:
-    height: int = 0
+    elevation: int = 0
     tile_type: TileType = TileType.NULL
     usable: bool = False
 

@@ -1,10 +1,21 @@
-import pipe, tile, grid
+import sewer, tile, grid, math
 
 class Algorithm:
 
     @staticmethod
     def scoring_pass(grid: grid.Grid):
-        pass
+        ELEVATION_COST = 2
 
-    def drain_placing_pass(grid: grid.Grid):
+        costs = []
+
+        for y in range(len(grid.terrain)):
+            for x in range(len(grid.terrain[0])):
+                costs.append(ELEVATION_COST * grid.terrain[y][x].elevation)
+
+        costs.sort()
+
+        return costs
+
+    @staticmethod
+    def drain_placing_pass(grid: grid.Grid, drains_to_place: int):
         pass
