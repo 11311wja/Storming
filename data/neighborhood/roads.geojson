@@ -1,0 +1,15 @@
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32613"}},
+  "features": [
+    {"type": "Feature", "id": "Juniper Lane", "properties": {"width": 8}, "geometry": {
+      "type": "LineString", "coordinates": [[475908, 4427883], [475945, 4427879], [475979, 4427880], [476020, 4427884]]
+    }},
+    {"type": "Feature", "id": "Mesa Drive", "properties": {"width": 8}, "geometry": {
+      "type": "LineString", "coordinates": [[475908, 4427841], [475939, 4427845], [475977, 4427842], [476020, 4427846]]
+    }},
+    {"type": "Feature", "id": "Ridge Way", "properties": {"width": 8}, "geometry": {
+      "type": "LineString", "coordinates": [[475965, 4427808], [475962, 4427849], [475965, 4427882], [475961, 4427920]]
+    }}
+  ]
+}

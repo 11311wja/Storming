@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terrain explorer · Storming</title>
+  <style>$css</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Storming</div>
+    $result_link
+  </header>
+
+  <main class="workspace">
+    <div class="intro">
+      <h1>Terrain explorer</h1>
+      <p>$label</p>
+    </div>
+
+    <div class="panels">
+      <section class="map-panel" aria-label="Site map">
+        <div class="map-toolbar">
+          <div class="modes" role="group" aria-label="Map view">
+            <button type="button" data-mode="elevation" aria-pressed="true">Elevation</button>
+            <button type="button" data-mode="layout" aria-pressed="false">2D layout</button>
+          </div>
+          <span id="extent"></span>
+        </div>
+        <div class="map-viewport">
+          <canvas id="map" tabindex="0" aria-label="Site map. Use arrow keys to pan, plus and minus to zoom, and zero to reset."></canvas>
+          <div id="compass" class="compass" aria-label="North"><span aria-hidden="true">N</span></div>
+          <div class="map-actions" role="group" aria-label="Map navigation">
+            <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+            <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+            <button id="reset" type="button" aria-label="Reset map view" title="Reset map view">↺</button>
+          </div>
+          <div id="scale" class="scale" aria-hidden="true"></div>
+        </div>
+        <div class="map-status">
+          <span id="readout">Move over the map to inspect elevation</span>
+          <span id="projection"></span>
+        </div>
+      </section>
+
+      <aside class="side-panel" aria-label="Map layers and input files">
+        <section aria-labelledby="layers-heading">
+          <h2 id="layers-heading">Map layers</h2>
+          <div class="layers">
+            <label><span class="swatch terrain"></span><span>Elevation</span><input type="checkbox" data-layer="terrain" checked></label>
+            <label><span class="swatch contours"></span><span>Contours</span><input type="checkbox" data-layer="contours" checked></label>
+            <label><span class="swatch roads"></span><span>Roads</span><input type="checkbox" data-layer="roads" checked></label>
+            <label><span class="swatch houses"></span><span>Housing</span><input type="checkbox" data-layer="houses" checked></label>
+          </div>
+        </section>
+
+        <section class="legend" aria-labelledby="legend-heading">
+          <h2 id="legend-heading">Elevation (m)</h2>
+          <div class="elevation-ramp"></div>
+          <div class="legend-values"><span id="min-elevation"></span><span id="max-elevation"></span></div>
+        </section>
+
+        <section class="inputs" aria-labelledby="inputs-heading">
+          <h2 id="inputs-heading">Input files</h2>
+          <a data-download="dem"><span class="download-icon" aria-hidden="true">↓</span>Elevation GeoTIFF</a>
+          <a data-download="roads"><span class="download-icon" aria-hidden="true">↓</span>Roads GeoJSON</a>
+          <a data-download="houses"><span class="download-icon" aria-hidden="true">↓</span>Housing GeoJSON</a>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <script id="map-data" type="application/json">$payload</script>
+  <script>
+    (() => {
+      $javascript
+    })();
+  </script>
+</body>
+</html>

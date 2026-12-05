@@ -1,0 +1,12 @@
+{
+  "type": "FeatureCollection",
+  "crs": {"type": "name", "properties": {"name": "EPSG:32613"}},
+  "features": [
+    {"type": "Feature", "id": "Ridge road", "properties": {"width": 10}, "geometry": {
+      "type": "LineString", "coordinates": [[500008, 4400060], [500040, 4400064], [500112, 4400064]]
+    }},
+    {"type": "Feature", "id": "Cross road", "properties": {}, "geometry": {
+      "type": "Polygon", "coordinates": [[[500059, 4400010], [500069, 4400010], [500069, 4400110], [500059, 4400110], [500059, 4400010]]]
+    }}
+  ]
+}
