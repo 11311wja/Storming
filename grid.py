@@ -49,4 +49,4 @@ class Grid:
                 if x == node.x and y == node.y:
                     continue
 
-                neighbours.append()
+                neighbours.append(self.sewer[y][x])
