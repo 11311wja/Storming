@@ -16,7 +16,7 @@ class Grid:
     def __init__(self, width: int, height: int):
 
         self.terrain = [[tile.TileData for _ in range(width)] for _ in range(height)]
-        self.sewer = [[node.Node for _ in range(width)] for _ in range(height)]
+        self.sewer = [[node.Node(x=x, y=y) for x in range(width)] for y in range(height)]
 
     def __str__(self):
         string = ""
@@ -29,7 +29,9 @@ class Grid:
         string += "-" * shutil.get_terminal_size().columns + "\nSEWER:\n"
 
         for row in range(len(self.sewer)):
-            string += str(self.sewer[row]) + '\n'
+            for col in range(len(self.sewer[row])):
+                x = self.sewer[row][col]
+                string += str(x.tile) + '\n'
 
         return string
 
