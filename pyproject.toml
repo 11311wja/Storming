@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 storming = "storming.main:main"
+storming-editor = "storming.editor:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

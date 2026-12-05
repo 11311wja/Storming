@@ -1,24 +1,33 @@
-import base64
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
+from filecmp import cmp
+from http.client import HTTPConnection
 from io import StringIO
 import json
 from pathlib import Path
 import re
 import tempfile
+from threading import Thread
 import unittest
+from urllib.parse import urljoin, urlsplit
+from urllib.request import url2pathname
 
 from affine import Affine
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
+from rasterio.warp import transform as warp_coordinates
 from shapely import intersects_xy, union_all
 from shapely.geometry import LineString, Point, box, mapping
 from shapely.geometry.base import BaseGeometry
 
 from storming.config import Config
+from storming.editor import EditorServer, oakville_drawing, run_scenario
+from storming.editor_inputs import encode_terrain, terrain_as_json
+from storming.editor_preview import layer_preview, preview_terrain, resize_terrain
 from storming.export import load_map, save_map
+from storming.file_pipeline import run_files
 from storming.housing import House, load_houses
 from storming.main import main
 from storming.pipeline import generate
@@ -26,6 +35,7 @@ from storming.rasterization import CellType
 from storming.road_geometry import Road, find_junctions, load_roads
 from storming.road_optimization import surface_elevation
 from storming.road_surface import Surface
+from storming.spatial import LocalPlan
 from storming.terrain import Grid, Terrain
 
 
@@ -55,7 +65,275 @@ def write_geojson(path: Path, features: list[tuple[str, BaseGeometry, dict]], cr
 
 
 class DemonstrationTests(unittest.TestCase):
-    def test_neighborhood_explorer_embeds_the_solver_inputs(self) -> None:
+    def test_workspace_creates_exact_custom_extent_and_resizes_about_its_centre(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            flat_path, resized_path = (Path(tmp) / name for name in ("flat.tif", "resized.tif"))
+            resize_terrain(flat_path, {
+                "mode": "flat", "width": 100, "height": 61, "cell": 3,
+                "elevation": 97, "centre": [603970, 4806369], "crs": "EPSG:26917",
+            })
+            flat = preview_terrain(flat_path)
+            resize_terrain(resized_path, {"mode": "resize", "width": 120, "height": 55, "cell": 2}, flat_path)
+            resized = preview_terrain(resized_path)
+        self.assertEqual((flat["cols"], flat["rows"]), (34, 21))
+        self.assertEqual(flat["bounds"], (603920, 4806338.5, 604020, 4806399.5))
+        self.assertEqual(flat["elevationRange"], [97, 97])
+        self.assertEqual(resized["centre"], flat["centre"])
+        self.assertEqual(resized["bounds"], (603910, 4806341.5, 604030, 4806396.5))
+        values = np.asarray(resized["elevations"], dtype=float).reshape(28, 60)
+        self.assertTrue(np.isnan(values[:, 0]).all())
+        np.testing.assert_allclose(values[:, 10:-10], 97)
+
+    def test_workspace_preview_applies_the_solver_drawing_alignment(self) -> None:
+        aligned = layer_preview({
+            "layer": "roads", "crs": "EPSG:26917",
+            "plan": {"metres_per_unit": 10, "easting": 603700, "northing": 4806100},
+            "source": json.dumps({
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature", "id": "Drawn road", "properties": {"width": 0.7},
+                    "geometry": {"type": "LineString", "coordinates": [[0, 0], [2, 1]]},
+                }],
+            }),
+        })
+        self.assertEqual(aligned["crs"]["properties"]["name"], "EPSG:26917")
+        self.assertEqual(aligned["features"][0]["geometry"]["coordinates"], ((603700, 4806100), (603720, 4806110)))
+        self.assertEqual(aligned["features"][0]["properties"]["width"], 7)
+
+    def test_oakville_drawing_units_match_and_selected_road_is_straight(self) -> None:
+        data = DATA / "oakville"
+        roads, houses = (data / name for name in ("roads.geojson", "houses.geojson"))
+        drawing = oakville_drawing({"roads": roads.read_text(), "houses": houses.read_text()})
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            road_drawing, house_drawing = (parent / name for name in ("roads.geojson", "houses.geojson"))
+            road_drawing.write_text(drawing["roads"], encoding="utf-8")
+            house_drawing.write_text(drawing["houses"], encoding="utf-8")
+            base = run_files(data / "dem.tif", roads, houses, parent / "metric", Config(), view_3d=False)
+            aligned = run_files(
+                data / "dem.tif", road_drawing, house_drawing, parent / "aligned", Config(),
+                view_3d=False, road_plan=LocalPlan.parse(drawing["roadPlan"]),
+                house_plan=LocalPlan.parse(drawing["housePlan"]), road_profiles={"Millward Avenue": "straight"},
+            )
+        np.testing.assert_array_equal(base.raster.classification, aligned.raster.classification)
+        self.assertEqual(aligned.report["alignment"]["cell_size_m"], [1.0, 1.0])
+        self.assertEqual(len(aligned.report["houses"]), 304)
+        millward = next(road for road in aligned.report["roads"] if road["id"] == "Millward Avenue")
+        self.assertEqual(millward["profile_mode"], "straight")
+        self.assertLess(millward["max_abs_curvature"], 1e-7)
+
+    def test_editor_reruns_an_edited_road_and_keeps_both_runs(self) -> None:
+        sample = DATA / "neighborhood"
+        road_text = (sample / "roads.geojson").read_text(encoding="utf-8")
+        draft = {
+            "terrain": {"json": terrain_as_json(DATA / "real" / "dem.tif")},
+            "roads": road_text,
+            "houses": (sample / "houses.geojson").read_text(encoding="utf-8"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            first = run_scenario(output, draft)
+            edit = json.loads(road_text)
+            edit["features"][0]["properties"]["width"] = 6
+            second = run_scenario(output, {**draft, "roads": json.dumps(edit)})
+            self.assertNotEqual(first["id"], second["id"])
+            self.assertLess(second["roadCells"], first["roadCells"])
+            self.assertEqual((output / first["id"] / "roads.geojson").read_text(encoding="utf-8"), road_text)
+            saved = json.loads((output / second["id"] / "roads.geojson").read_text(encoding="utf-8"))
+            self.assertEqual(saved["features"][0]["properties"]["width"], 6)
+            for name in ("terrain.npz", "report.json", "explorer.html", "validation.html"):
+                self.assertTrue((output / second["id"] / name).is_file())
+            with self.assertRaisesRegex(ValueError, "Terrain JSON"):
+                run_scenario(output, {**draft, "terrain": {"json": "not JSON"}})
+            self.assertEqual({path.name for path in output.iterdir()}, {first["id"], second["id"], "assets"})
+
+    def test_drawn_road_runs_with_housing_outside_extent_or_over_nodata(self) -> None:
+        terrain = flat_terrain()
+        terrain.valid[53:58, 2:7] = False
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            roads, houses = (output / name for name in ("roads.geojson", "houses.geojson"))
+            write_geojson(roads, [("Drawn road", LineString([(10, 30), (45, 30)]), {"width": 6})], "EPSG:32613")
+            write_geojson(houses, [
+                ("Building 8751", box(100, 100, 105, 105), {}),
+                ("House over a data gap", box(2, 2, 7, 7), {}),
+                ("House inside the site", box(30, 40, 35, 44), {}),
+            ], "EPSG:32613")
+            original_housing = houses.read_text(encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Building 8751"):
+                load_houses(houses, terrain)
+            result = run_scenario(output, {
+                "terrain": {"json": encode_terrain(terrain)},
+                "roads": roads.read_text(encoding="utf-8"),
+                "houses": original_housing,
+            })
+            run = output / result["id"]
+            report = json.loads((run / "report.json").read_text(encoding="utf-8"))
+            self.assertGreater(result["roadCells"], 0)
+            self.assertEqual(result["houses"], 1)
+            self.assertEqual(result["skippedHouses"], 2)
+            self.assertEqual(report["housing_without_terrain"], ["Building 8751", "House over a data gap"])
+            self.assertEqual([house["id"] for house in report["houses"]], ["House inside the site"])
+            self.assertEqual((run / "houses.geojson").read_text(encoding="utf-8"), original_housing)
+            map_data = (run / "explorer-data.js").read_text(encoding="utf-8")
+            self.assertIn("House inside the site", map_data)
+            self.assertNotIn("Building 8751", map_data)
+
+    def test_editor_uses_roads_on_the_current_tile_and_keeps_off_site_drawings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            roads = output / "roads.geojson"
+            off_site = ("Drawn road 1", LineString([(300, 15), (350, 15)]), {"width": 6})
+            on_site = ("Drawn road 2", LineString([(10, 30), (45, 30)]), {"width": 6})
+            write_geojson(roads, [off_site, on_site], "EPSG:32613")
+            original = roads.read_text(encoding="utf-8")
+            payload = {"terrain": {"json": encode_terrain(flat_terrain())}, "roads": original}
+
+            result = run_scenario(output, payload)
+            run = output / result["id"]
+            report = json.loads((run / "report.json").read_text(encoding="utf-8"))
+            self.assertGreater(result["roadCells"], 0)
+            self.assertEqual(result["skippedRoads"], 1)
+            self.assertEqual(report["roads_outside_terrain"], ["Drawn road 1"])
+            self.assertEqual([road["id"] for road in report["roads"]], ["Drawn road 2"])
+            self.assertEqual((run / "roads.geojson").read_text(encoding="utf-8"), original)
+
+            write_geojson(roads, [off_site], "EPSG:32613")
+            with self.assertRaisesRegex(ValueError, "All roads are outside this terrain"):
+                run_scenario(output, {**payload, "roads": roads.read_text(encoding="utf-8")})
+
+            partial = ("Partly covered road", LineString([(-10, 50), (25, 50)]), {"width": 6})
+            write_geojson(roads, [partial], "EPSG:32613")
+            with self.assertRaisesRegex(ValueError, "Partly covered road' has no terrain elevation at its starting point"):
+                run_scenario(output, {**payload, "roads": roads.read_text(encoding="utf-8")})
+
+    def test_editor_classifies_water_and_blocking_alongside_drawn_roads(self) -> None:
+        def layer(identifier: str, geometry: BaseGeometry, properties: dict | None = None) -> str:
+            return json.dumps({
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": CRS_METRES.to_string()}},
+                "features": [{"type": "Feature", "id": identifier, "properties": properties or {}, "geometry": mapping(geometry)}],
+            })
+
+        terrain = flat_terrain()
+        terrain.valid[10, 20] = False
+        payload = {
+            "terrain": {"json": encode_terrain(terrain)},
+            "roads": layer("Drawn road", LineString([(5, 12), (55, 12)]), {"width": 6}),
+            "water": layer("Pond", box(6, 28, 26, 52)),
+            "blocking": layer("Barrier", box(18, 37, 36, 54)),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch)
+            result = run_scenario(output, payload)
+            run = output / result["id"]
+            modified, classes, labels = load_map(run / "terrain.npz")
+            self.assertEqual(labels, {0: None, 1: "road", 2: "water", 3: "blocking"})
+            self.assertEqual(classes[48, 30], CellType.ROAD)
+            self.assertEqual(classes[22, 10], CellType.WATER)
+            self.assertEqual(classes[17, 20], CellType.BLOCKING)
+            self.assertEqual(classes[10, 20], CellType.UNCLASSIFIED)
+            self.assertEqual(classes[0, 59], CellType.UNCLASSIFIED)
+            np.testing.assert_array_equal(
+                modified.elevation[np.isin(classes, (CellType.WATER, CellType.BLOCKING))], 100,
+            )
+            self.assertGreater(result["waterCells"], 0)
+            self.assertGreater(result["blockingCells"], 0)
+            self.assertIn('data-layer="water"', (run / "explorer.html").read_text(encoding="utf-8"))
+            view = (run / "validation-data.js").read_text(encoding="utf-8")
+            self.assertIn('"name":"Water"', view)
+            self.assertIn('"name":"Blocking"', view)
+            zones_only = run_scenario(output, {**payload, "roads": ""})
+            self.assertEqual(zones_only["roadCells"], 0)
+            self.assertEqual(zones_only["waterCells"], result["waterCells"])
+            with self.assertRaisesRegex(ValueError, "overlaps water area 'Pond'"):
+                run_scenario(output, {
+                    **payload, "roads": layer("Crossing road", LineString([(5, 32), (55, 32)]), {"width": 6}),
+                })
+
+    def test_large_geotiff_upload_is_previewed_and_reused_at_full_resolution(self) -> None:
+        width, height = 2050, 2100
+        transform = from_origin(500000, 4800000, 1, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            source = output / "large-terrain.tiff"
+            with rasterio.open(
+                source, "w", driver="GTiff", width=width, height=height, count=1, dtype="float32",
+                crs=CRS_METRES, transform=transform,
+            ) as dataset:
+                elevations = np.full((height, width), 100, dtype=np.float32)
+                elevations[1400, 1200] = 122.5
+                dataset.write(elevations, 1)
+            self.assertGreater(source.stat().st_size, 16 * 1024**2)
+            roads, houses = (output / name for name in ("roads.geojson", "houses.geojson"))
+            write_geojson(
+                roads, [("Test road", LineString([(500020, 4799900), (500120, 4799900)]), {"width": 6})],
+                "EPSG:32613",
+            )
+            write_geojson(houses, [], "EPSG:32613")
+            with EditorServer(0, output, DATA) as server:
+                worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+                worker.start()
+                origin = f"http://127.0.0.1:{server.server_port}"
+                try:
+                    with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=30)) as client:
+                        def post(route: str, payload: dict, status: int) -> dict:
+                            client.request("POST", route, json.dumps(payload), {
+                                "Origin": origin, "Content-Type": "application/json",
+                            })
+                            response = client.getresponse()
+                            result = json.load(response)
+                            self.assertEqual(response.status, status, result)
+                            return result
+
+                        with source.open("rb") as upload:
+                            client.request("POST", "/api/terrain-upload", upload, {
+                                "Origin": origin, "Content-Type": "image/tiff",
+                                "Content-Length": str(source.stat().st_size),
+                            })
+                            response = client.getresponse()
+                            imported = json.load(response)
+                            self.assertEqual(response.status, 201, imported)
+                        preview = imported["preview"]
+                        self.assertEqual((preview["gridCols"], preview["gridRows"]), (width, height))
+                        self.assertLessEqual(max(preview["cols"], preview["rows"]), 400)
+                        self.assertEqual(len(preview["elevations"]), preview["cols"] * preview["rows"])
+                        self.assertEqual(preview["bounds"], [500000, 4800000 - height, 500000 + width, 4800000])
+
+                        inputs = {
+                            "terrain": {"file": imported["file"], "name": source.name},
+                            "roads": roads.read_text(encoding="utf-8"),
+                            "houses": houses.read_text(encoding="utf-8"),
+                        }
+                        first = post("/api/run", inputs, 201)
+                        for page, script in (("explorer", "explorer-data.js"), ("validation", "validation-data.js")):
+                            client.request("GET", f"/runs/{first['id']}/{page}.html")
+                            response = client.getresponse()
+                            html = response.read().decode("utf-8")
+                            self.assertEqual(response.status, 200)
+                            self.assertIn(f'src="{script}"', html)
+                            self.assertLess(len(html), 12_000)
+                        client.request("GET", f"/api/runs/{first['id']}")
+                        response = client.getresponse()
+                        saved = json.load(response)
+                        self.assertEqual(response.status, 200, saved)
+                        self.assertEqual(saved["inputs"]["terrain"], {"file": {"run": first["id"]}, "name": source.name})
+                        second = post("/api/run", saved["inputs"], 201)
+                        self.assertEqual(first["roadCells"], second["roadCells"])
+                        self.assertGreater(second["roadCells"], 0)
+                finally:
+                    server.shutdown()
+                    worker.join()
+            for result in (first, second):
+                run = output / result["id"]
+                self.assertTrue(cmp(source, run / "dem.tif", shallow=False))
+                terrain, classification, _ = load_map(run / "terrain.npz")
+                self.assertEqual(terrain.elevation.shape, (height, width))
+                self.assertEqual(terrain.grid.transform, transform)
+                self.assertEqual(terrain.elevation[1400, 1200], 122.5)
+                self.assertEqual(classification[1400, 1200], CellType.UNCLASSIFIED)
+
+    def test_neighborhood_explorer_links_inputs_and_loads_separate_map_data(self) -> None:
         dem = DATA / "real" / "dem.tif"
         roads = DATA / "neighborhood" / "roads.geojson"
         houses = DATA / "neighborhood" / "houses.geojson"
@@ -65,18 +343,21 @@ class DemonstrationTests(unittest.TestCase):
                 "--dem", str(dem), "--roads", str(roads), "--houses", str(houses),
                 "--out", tmp, "--explorer", "--no-view", "--map-label", "Test <site>",
             ]), 0)
-            html = (out / "explorer.html").read_text(encoding="utf-8")
+            page = out / "explorer.html"
+            html = page.read_text(encoding="utf-8")
+            downloads = re.findall(r'<a\b(?=[^>]*\bdownload(?:=|\s|>))[^>]*\bhref="([^"]+)"', html)
+            paths = {Path(url2pathname(urlsplit(urljoin(page.as_uri(), link)).path)).resolve() for link in downloads}
+            self.assertEqual(paths, {dem, roads, houses})
+            data = (out / "explorer-data.js").read_text(encoding="utf-8")
+            self.assertTrue(data.startswith("window.stormingExplorerData = "))
+            payload = json.loads(data.split("=", 1)[1].strip().removesuffix(";"))
             report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-        match = re.search(r'<script id="map-data" type="application/json">([^<]+)</script>', html)
-        self.assertIsNotNone(match)
-        payload = json.loads(match.group(1))
-        for key, original_file in (("dem", dem), ("roads", roads), ("houses", houses)):
-            download = payload["files"][key]
-            self.assertEqual(download["name"], original_file.name)
-            self.assertEqual(base64.b64decode(download["content"]), original_file.read_bytes())
+        self.assertLess(len(html), 12_000)
+        self.assertIn('src="explorer-data.js"', html)
+        self.assertNotIn("base64", html)
         terrain = Terrain.load(dem)
-        embedded = np.frombuffer(base64.b64decode(payload["elevationData"]), dtype="<f8")
-        np.testing.assert_array_equal(embedded.reshape(payload["rows"], payload["cols"]), terrain.elevation)
+        elevation = np.asarray(payload["elevations"], dtype=float).reshape(payload["rows"], payload["cols"])
+        np.testing.assert_allclose(elevation, terrain.elevation, rtol=0, atol=0.00500001)
         self.assertEqual(payload["transform"], list(terrain.grid.transform[:6]))
         self.assertEqual(payload["crs"], terrain.grid.crs.to_string())
         self.assertEqual([road["id"] for road in payload["roads"]], [road["id"] for road in report["roads"]])
@@ -109,7 +390,7 @@ class DemonstrationTests(unittest.TestCase):
                 modified, classes, labels = load_map(out / "terrain.npz")
                 self.assertEqual(modified.grid, original.grid)
                 np.testing.assert_array_equal(modified.valid, original.valid)
-                self.assertEqual(labels, {0: None, 1: "road"})
+                self.assertEqual(labels, {0: None, 1: "road", 2: "water", 3: "blocking"})
                 self.assertEqual(classes.shape, original.grid.shape)
 
                 config = Config()
@@ -291,12 +572,32 @@ class EngineeringTests(unittest.TestCase):
         np.testing.assert_array_equal(classes, result.raster.classification)
         np.testing.assert_array_equal(restored.elevation, result.raster.elevation)
 
-    def test_crs_mismatch_is_explicit(self) -> None:
+    def test_geographic_roads_reproject_to_the_metric_grid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "roads.geojson"
-            write_geojson(file, [("road", LineString([(5, 30), (55, 30)]), {"width": 8})], "EPSG:4326")
-            with self.assertRaisesRegex(ValueError, "does not match elevation CRS"):
+            x, y = [500000, 500080], [4400030, 4400090]
+            lon, lat = warp_coordinates(CRS_METRES, CRS.from_epsg(4326), x, y)
+            write_geojson(file, [("road", LineString(zip(lon, lat)), {"width": 8})], "EPSG:4326")
+            result = load_roads(file, CRS_METRES, 5)
+            np.testing.assert_allclose(result[0].line.coords, list(zip(x, y)), atol=1e-6, rtol=0)
+            self.assertEqual(result[0].width, 8)
+            write_geojson(file, [("road", LineString(zip(x, y)), {"width": 8})], "EPSG:4326")
+            with self.assertRaisesRegex(ValueError, "coordinates fall outside"):
                 load_roads(file, CRS_METRES, 5)
+
+    def test_geographic_dem_and_foot_elevations_normalize_to_metres(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "geographic.tif"
+            with rasterio.open(
+                path, "w", driver="GTiff", width=8, height=8, count=1, dtype="float64",
+                crs="EPSG:4326", transform=from_origin(-79.716, 43.403, 0.00002, 0.00002),
+            ) as dem:
+                dem.write(np.full((8, 8), 100.0), 1)
+                dem.set_band_unit(1, "ft")
+            terrain = Terrain.load(path)
+        self.assertEqual(terrain.grid.crs.to_epsg(), 32617)
+        self.assertEqual(terrain.source_grid.crs.to_epsg(), 4326)
+        np.testing.assert_allclose(terrain.elevation[terrain.valid], 30.48)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terrain workspace · Storming</title>
+  <link rel="stylesheet" href="/assets/explorer.css">
+  <link rel="stylesheet" href="/assets/editor.css">
+  <script type="module" src="/assets/editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Storming</div>
+    <button class="primary-button" type="submit" id="run" form="scenario">Run model</button>
+  </header>
+  <main class="workspace editor">
+    <div class="intro">
+      <h1>Terrain workspace</h1>
+      <p>Import terrain, then draw or import your map layers.</p>
+    </div>
+
+    <form id="scenario" novalidate>
+      <p id="status" role="status" aria-live="polite" hidden></p>
+
+      <section class="run-result" id="result" aria-labelledby="result-heading" hidden>
+        <h2 id="result-heading">Run results</h2>
+        <p id="summary"></p>
+        <p id="result-road-note" hidden></p>
+        <p id="result-housing-note" hidden></p>
+        <p id="alignment-summary"></p>
+        <div class="result-actions">
+          <a class="result-link" data-artifact="explorer.html" target="_blank" rel="noopener">Open 2D map <span aria-hidden="true">↗</span></a>
+          <a class="result-link" data-artifact="validation.html" target="_blank" rel="noopener">Open 3D result <span aria-hidden="true">↗</span></a>
+          <a class="result-link" data-artifact="report.json" download>Download report <span aria-hidden="true">↓</span></a>
+          <a class="result-link" data-artifact="terrain.npz" download>Download terrain <span aria-hidden="true">↓</span></a>
+        </div>
+      </section>
+
+      <div class="site-workspace">
+        <aside class="site-setup" aria-label="Site setup">
+          <section>
+            <h2>Terrain</h2>
+            <div class="example-picker">
+              <select id="example-choice" aria-label="Example terrain">
+                <option value="oakville">Oakville, Ontario</option>
+                <option value="oakville-drawing">Oakville · 10 m per drawing unit</option>
+                <option value="boulder">Boulder, Colorado</option>
+              </select>
+              <button class="secondary-button" type="button" id="example">Load example</button>
+            </div>
+            <label class="file-picker terrain-import">Import terrain<input id="terrain-file" type="file" accept=".tif,.tiff,.json,application/json,image/tiff" aria-label="Import terrain"></label>
+            <p id="terrain-name" class="site-note" hidden></p>
+            <p id="terrain-dimensions" class="site-note">Load an example, import a GeoTIFF, or create a flat site.</p>
+            <p id="terrain-limit" class="site-note" hidden>Apply the suggested cell size below to run this terrain.</p>
+            <details class="site-dimensions">
+              <summary>Site dimensions</summary>
+              <div class="dimension-grid">
+                <label>Width (m)<input id="site-width" type="number" value="540" min="0.01" step="any"></label>
+                <label>Height (m)<input id="site-height" type="number" value="540" min="0.01" step="any"></label>
+                <label>Cell size (m)<input id="site-cell" type="number" value="1" min="0.01" step="any"></label>
+                <label>Terrain type<select id="site-type"><option value="resize">Resize elevation map</option><option value="flat">Flat terrain</option></select></label>
+                <label id="site-flat-field" hidden>Elevation (m)<input id="site-elevation" type="number" value="100" step="any"></label>
+                <label class="plan-check" id="site-clear-field" hidden><input id="site-clear" type="checkbox"> Start with empty map layers</label>
+              </div>
+              <p class="site-note" id="size-preview"></p>
+              <button class="secondary-button" id="apply-size" type="button">Apply dimensions</button>
+            </details>
+          </section>
+          <section>
+            <h2>Map layers</h2>
+            <div class="layer-row">
+              <label><input type="checkbox" data-layer-visible="roads" checked><span class="layer-dot road-dot"></span>Roads</label>
+              <span id="roads-count" class="site-note">0 roads</span>
+              <label class="file-picker">Import<input type="file" data-vector="roads" accept=".geojson,.json,application/geo+json,application/json" aria-label="Import roads"></label>
+            </div>
+            <p id="road-coverage-note" class="site-note" hidden></p>
+            <div class="layer-row">
+              <label><input type="checkbox" data-layer-visible="houses" checked><span class="layer-dot house-dot"></span>Housing</label>
+              <span id="houses-count" class="site-note">0 buildings</span>
+              <label class="file-picker">Import<input type="file" data-vector="houses" accept=".geojson,.json,application/geo+json,application/json" aria-label="Import housing"></label>
+            </div>
+            <div class="layer-row">
+              <label><input type="checkbox" data-layer-visible="water" checked><span class="layer-dot water-dot"></span>Water</label>
+              <span id="water-count" class="site-note">0 water areas</span>
+              <label class="file-picker">Import<input type="file" data-vector="water" accept=".geojson,.json,application/geo+json,application/json" aria-label="Import water"></label>
+            </div>
+            <div class="layer-row">
+              <label><input type="checkbox" data-layer-visible="blocking" checked><span class="layer-dot blocking-dot"></span>Blocking</label>
+              <span id="blocking-count" class="site-note">0 blocking areas</span>
+              <label class="file-picker">Import<input type="file" data-vector="blocking" accept=".geojson,.json,application/geo+json,application/json" aria-label="Import blocking"></label>
+            </div>
+            <button class="text-button" type="button" id="remove-example-layers" hidden>Remove example layers</button>
+          </section>
+          <section class="placement-panel">
+            <h2>Adjust a layer</h2>
+            <select id="placement-layer" aria-label="Layer to adjust"><option value="roads">Roads</option><option value="houses">Housing</option><option value="water">Water</option><option value="blocking">Blocking</option></select>
+            <div class="placement-scale">
+              <input id="scale-range" type="range" min="-2" max="2" step="0.01" value="0" aria-label="Scale selected layer">
+              <label><input id="scale-percent" type="number" min="1" max="10000" step="any" value="100" aria-label="Layer scale percent"> %</label>
+            </div>
+            <p class="site-note" id="layer-size">Select a layer to see its size.</p>
+            <p class="site-note">Choose <strong>Move layer</strong> and drag on the map.</p>
+            <div class="placement-actions">
+              <button class="text-button" type="button" id="fit-layer">Fit layer to site</button>
+              <button class="text-button" type="button" id="reset-layer">Reset placement</button>
+              <button class="text-button" type="button" id="clear-layer">Clear layer</button>
+            </div>
+          </section>
+          <details class="site-optimization">
+            <summary>Optimization settings</summary>
+            <div class="settings-body">
+              <div class="settings-grid">
+                <label>Smoothing weight <input type="number" data-config="smoothness" min="0" step="any"></label>
+                <label>Maximum road grade (%) <input type="number" data-config="max_road_grade" data-factor="100" min="0" step="any"></label>
+                <label>Maximum vertical curvature (1/m) <input type="number" data-config="max_vertical_curvature" min="0" step="any"></label>
+                <label>Station spacing (m) <input type="number" data-config="station_spacing" min="0" step="any"></label>
+                <label>Cross slope (%) <input type="number" data-config="cross_slope" data-factor="100" min="0" step="any"></label>
+                <label>Maximum driveway grade (%) <input type="number" data-config="max_driveway_grade" data-factor="100" min="0" step="any"></label>
+                <label>Driveway search distance (m) <input type="number" data-config="max_driveway_distance" min="0" step="any"></label>
+                <label>Junction transition (m) <input type="number" data-config="junction_transition" min="0" step="any"></label>
+                <label>Edge jump threshold (m) <input type="number" data-config="edge_jump_threshold" min="0" step="any"></label>
+              </div>
+              <h2>Road profiles</h2>
+              <p>Choose more smoothing or a straight grade for individual roads.</p>
+              <div id="road-profiles" class="profile-list"></div>
+            </div>
+          </details>
+        </aside>
+
+        <section class="map-panel site-map-panel" aria-label="Editable site map">
+          <div class="site-map-toolbar">
+            <div class="modes" role="group" aria-label="Map tools">
+              <button type="button" data-tool="pan" aria-pressed="true">Pan</button>
+              <button type="button" data-tool="road" aria-pressed="false">Draw road</button>
+              <button type="button" data-tool="house" aria-pressed="false">Draw house</button>
+              <button type="button" data-tool="water" aria-pressed="false">Draw water</button>
+              <button type="button" data-tool="blocking" aria-pressed="false">Draw blocking</button>
+              <button type="button" data-tool="move" aria-pressed="false">Move layer</button>
+            </div>
+            <button class="text-button" id="undo-map" type="button" disabled>Undo</button>
+          </div>
+          <div class="draw-toolbar" id="draw-controls" hidden>
+            <label id="road-width-field">Road width (m) <input id="draw-width" type="number" min="0.1" value="7" step="any"></label>
+            <label id="draw-shape-field" hidden>Shape <select id="draw-shape"><option value="polygon">Polygon</option><option value="rectangle">Rectangle</option></select></label>
+            <button class="secondary-button" type="button" id="finish-road">Finish road</button>
+            <button class="secondary-button" type="button" id="finish-shape" hidden>Finish shape</button>
+            <button class="text-button" type="button" id="cancel-drawing">Cancel drawing</button>
+          </div>
+          <div class="map-viewport site-viewport">
+            <canvas id="site-map" tabindex="0" aria-label="Site map" aria-describedby="map-hint" aria-keyshortcuts="Enter Escape Backspace"></canvas>
+            <div class="compass" aria-label="North"><span aria-hidden="true">N</span></div>
+            <div class="map-actions" role="group" aria-label="Map navigation">
+              <button id="site-zoom-in" type="button" aria-label="Zoom in">+</button>
+              <button id="site-zoom-out" type="button" aria-label="Zoom out">−</button>
+              <button id="site-fit" type="button" aria-label="Fit terrain in view">⌗</button>
+            </div>
+            <div id="site-scale" class="scale" aria-hidden="true" hidden></div>
+          </div>
+          <div class="map-status"><span id="map-hint" role="status">Drag to pan. Distances are shown in metres.</span><span id="projection"></span></div>
+        </section>
+      </div>
+
+      <details class="advanced-inputs">
+        <summary>Paste data or enter exact alignment</summary>
+        <p class="site-note">Paste terrain JSON or GeoJSON and select <strong>Update map</strong>. Terrain size is measured in metres. Roads and buildings use locations on that terrain.</p>
+        <div class="input-grid">
+          <label>Terrain JSON<textarea id="terrain" rows="10" spellcheck="false"></textarea></label>
+          <label>Roads GeoJSON<textarea id="roads" rows="10" spellcheck="false"></textarea></label>
+          <label>Housing GeoJSON<textarea id="houses" rows="10" spellcheck="false"></textarea></label>
+          <label>Water GeoJSON<textarea id="water" rows="10" spellcheck="false"></textarea></label>
+          <label>Blocking GeoJSON<textarea id="blocking" rows="10" spellcheck="false"></textarea></label>
+        </div>
+        <label class="projection-field">CRS for untagged maps <small>(optional)</small><input type="text" id="vector-crs" placeholder="EPSG:26917" spellcheck="false"></label>
+        <div class="alignment-grid" id="alignment-layers"></div>
+        <button class="secondary-button" type="button" id="update-map">Update map</button>
+      </details>
+    </form>
+  </main>
+  <template id="plan-template">
+    <fieldset class="plan-panel">
+      <legend></legend>
+      <label>Coordinate type
+        <select data-mode>
+          <option value="georeferenced">Georeferenced GeoJSON</option>
+          <option value="local">Local drawing units</option>
+        </select>
+      </label>
+      <div class="plan-fields settings-grid" hidden>
+        <label>Metres per drawing unit <input type="number" data-plan="metres_per_unit" min="0" step="any" value="1"></label>
+        <label>Drawing anchor X <input type="number" data-plan="x" step="any" value="0"></label>
+        <label>Drawing anchor Y <input type="number" data-plan="y" step="any" value="0"></label>
+        <label>Terrain easting (m) <input type="number" data-plan="easting" step="any"></label>
+        <label>Terrain northing (m) <input type="number" data-plan="northing" step="any"></label>
+        <label>Rotation counterclockwise (°) <input type="number" data-plan="rotation" step="any" value="0"></label>
+        <label class="plan-check"><input type="checkbox" data-plan="y_down"> Drawing Y increases down</label>
+        <label class="plan-check"><input type="checkbox" data-plan="widths_in_plan_units" checked> Road widths use drawing units</label>
+      </div>
+    </fieldset>
+  </template>
+</body>
+</html>

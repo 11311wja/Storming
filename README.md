@@ -1,6 +1,6 @@
 # Storming
 
-Phase 1 fits smooth 3D road surfaces to an existing digital elevation model (DEM). It exports elevation and road classification on the original grid, preserves terrain outside the roads and under houses, and reports significant elevation differences along road edges.
+Phase 1 fits smooth 3D road surfaces to an existing digital elevation model (DEM). It exports elevation and road classification on a shared metric grid, preserves terrain outside the roads and under houses on that grid, and reports significant elevation differences along road edges.
 
 ## Run the demos
 
@@ -14,7 +14,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-On macOS and Linux, use `.venv/bin/python` in those commands. The install also registers the `storming` command. Open either `out/*/validation.html` in a browser to rotate and zoom the original and modified terrain, inspect road cells and housing footprints, and compare original terrain samples with optimized centreline profiles. The HTML includes Plotly and works offline. Pass `--no-view` to produce only the archive and report.
+On macOS and Linux, use `.venv/bin/python` in those commands. The install also registers the `storming` command. Open either `out/*/validation.html` in a browser to rotate and zoom the original and modified terrain, inspect road cells and housing footprints, and compare original terrain samples with optimized centreline profiles. Keep the files in the output directory together so the view works offline. Pass `--no-view` to produce only the archive and report.
 
 Both datasets contain a centreline road, a polygon road, an at-grade crossing, and fixed housing footprints. The synthetic DEM is a 120 × 120, 1 m grid that can be regenerated with `python data/make_synthetic_dem.py`. The real DEM is a 64 × 64, 2 m USGS 3DEP export near Boulder, Colorado. The roads and houses on this DEM are illustrative. [USGS 3DEP](https://www.usgs.gov/3d-elevation-program) · [GeoTIFF export request](https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox=475900,4427800,476028,4427928&bboxSR=32613&imageSR=32613&size=64,64&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image)
 
@@ -26,23 +26,83 @@ The neighborhood scenario places three hypothetical streets and eight housing fo
 .\.venv\Scripts\python.exe -m storming.main --dem data/real/dem.tif --roads data/neighborhood/roads.geojson --houses data/neighborhood/houses.geojson --out out/neighborhood --explorer --map-label "Boulder, Colorado · USGS 3DEP elevation and hypothetical layouts"
 ```
 
-Open `out/neighborhood/explorer.html` directly in a browser. Use **Elevation** for the elevation colors and contours or **2D layout** for a clean view of the roads and housing footprints. The four layers can also be toggled individually. Drag to pan, use the wheel or map buttons to zoom, and hover over the map to read the original elevation and projected coordinates. The three input files download directly from the page. Keep `validation.html` alongside `explorer.html` to use **View 3D result**. The 2D explorer and its downloads work offline.
+Open `out/neighborhood/explorer.html` in a browser. Use **Elevation** for elevation colors and contours or **2D layout** for the roads and housing footprints. The four layers can also be toggled individually. Drag to pan, use the wheel or map buttons to zoom, and hover over the map to read the displayed elevation and projected coordinates. The download links point to the original source files. Keep the output files together and leave the input files at their original relative paths to use the explorer and downloads offline.
+
+### Edit the inputs and rerun in a browser
+
+Start the editor from the repository root. Leave this process running while you use the page.
+
+```powershell
+.\.venv\Scripts\python.exe -m storming.editor
+```
+
+Open [the local terrain workspace](http://127.0.0.1:8766/). Load an example or choose **Import terrain** for a single-band GeoTIFF or terrain JSON. The dashboard shows the terrain's real-world size, cell spacing, and number of pixels before you run anything.
+
+Importing your own terrain clears the example features while keeping any layers you imported or drew. To draw on the example terrain itself, choose **Remove example layers** under **Map layers**. You can run with a drawn road and add housing whenever you are ready.
+
+Use **Draw house**, **Draw water**, or **Draw blocking** to draw an outline. With **Polygon** selected, click each corner and choose **Finish shape** or press Enter while the map has focus. Use **Undo point** to remove the last corner. For a rectangle, choose **Rectangle** and click two opposite corners. You can also import polygon GeoJSON. Water and Blocking appear in both result views and keep their terrain elevations. Blocking takes precedence where it overlaps Water. Move any road that overlaps a marked area before running. You can also generate a map with marked areas and no roads. The CLI accepts optional `--water` and `--blocking` GeoJSON inputs.
+
+1. In **Site dimensions**, enter the width, height, and maximum cell size in metres. **Resize elevation map** keeps the current centre and leaves any areas beyond the source elevation blank. **Flat terrain** creates a site at one elevation and can start with empty road and housing layers. For example, 120 × 80 m at 2 m per cell gives a 60 × 40 grid. If the dimensions aren't exact multiples of the cell size, the editor uses enough cells to cover the exact site dimensions.
+2. Import the road and housing GeoJSON files directly in **Map layers**, or edit the displayed map. **Draw road** adds a point per click and uses the displayed road width in metres. Choose **Finish road** to save the line. Road lines imported without a width use the current drawing width.
+3. Select a layer in **Adjust a layer**. Change its scale with the slider or percentage field, or select **Move layer** and drag. **Fit layer to site** places an off-site or local-coordinate drawing within the map for manual adjustment. **Undo** reverses a recent layer edit.
+4. Choose **Run model** to create a new 2D map, 3D result, report, and terrain archive. Each successful run saves its inputs, alignment, and optimization choices under `out/editor`. Use **Edit inputs** in a generated 2D map to return to that run.
+
+The editor leaves roads whose centrelines lie entirely outside the current terrain out of the calculation. The run report lists these roads and any buildings without valid elevation. Their shapes stay in the editable layers. A road that is only partly covered needs an elevation map that covers the whole road.
+
+Use **Paste data or enter exact alignment** for a pasted elevation grid, pasted GeoJSON, or numeric positioning parameters.
+
+Terrain JSON contains a geographic or projected CRS, six Rasterio affine coefficients, and a rectangular array of elevations. The first row is raster row zero. Use `null` for missing cells. Elevations default to metres. Set `"elevationUnit": "ft"` or `"elevationUnit": "us-ft"` when appropriate.
+
+```json
+{
+  "crs": "EPSG:32613",
+  "transform": [2, 0, 475900, 0, -2, 4427928],
+  "elevation": [
+    [1712.4, 1712.6, 1712.8],
+    [1712.9, 1713.1, null]
+  ]
+}
+```
+
+The editor accepts single-band GeoTIFFs up to 1 GiB. The on-screen preview is reduced for display. The model uses the working grid at its original resolution up to 32 million cells. For larger grids, the editor suggests a cell size in **Site dimensions** that you can apply before running. Pasted terrain JSON supports up to one million cells. The service listens on this computer only. Pass `--port` or `--out` to change the port or saved-run folder.
+
+### Oakville real-data example
+
+The bundled Oakville example uses a 540 × 540 m lidar-derived terrain tile at 1 m resolution, 15 road features, and 304 building footprints. All three files are in NAD83 / UTM zone 17N. See [the Oakville sources and preparation notes](data/oakville/README.md).
+
+### Align different map scales
+
+Terrain cells have a ground size defined by the affine transform. The solver converts georeferenced vectors to the terrain's metric working CRS, so vector coordinates can be in degrees or feet and the terrain can have a different cell size. For already projected metric terrain the source grid is kept, except Web Mercator. Geographic, foot-based, and Web Mercator elevation grids are resampled to the site's UTM zone with bilinear interpolation. Elevation units are converted separately, and the raw inputs remain available. The report includes the source terrain CRS, working CRS, working cell dimensions, and local drawing settings.
+
+Under **Paste data or enter exact alignment**, choose **Local drawing units** separately for roads or housing when that layer has arbitrary drawing coordinates. Enter metres per drawing unit, a drawing anchor, and the easting and northing of the same point in the **working** projected CRS. Rotation is counterclockwise from projected east. Enable the Y-axis switch for drawings whose Y increases down. The road width switch determines whether a centreline width is in drawing units or already in metres.
+
+For the Oakville drawing example, the terrain has 1 m cells, while a drawing segment from `(0, 0)` to `(5, 0)` is 50 m long. The drawing origin maps to easting `603700` and northing `4806100` in EPSG:26917. For CLI use, pass the same parameters as a JSON file to `--road-plan` or `--house-plan`.
+
+```json
+{"metres_per_unit": 10, "x": 0, "y": 0, "easting": 603700, "northing": 4806100}
+```
+
+An unreferenced drawing needs a known scale and anchor. Matching the apparent sizes of the map extents is insufficient to place it on the terrain.
+
+### Tune road optimization
+
+In **Optimization settings**, change global smoothing, grade and curvature limits, station spacing, cross slope, driveway limits, or edge diagnostics. Under **Road profiles**, **More smoothing** applies ten times the global smoothing weight to that road. **Straight grade** enforces zero change in longitudinal grade along that road, allowing a constant uphill or downhill slope. These options keep the horizontal route from the input map. A straight grade can conflict with driveway or junction constraints and the solver reports infeasibility so the setting can be revised. For the CLI, set a feature's `properties.profile` to `smoother` or `straight`.
 
 ## Inputs
 
 | Input | Format |
 | --- | --- |
-| Elevation | Single-band GeoTIFF, with projected horizontal metres and elevations in metres. Raster band scale and offset are applied. |
+| Elevation | Single-band GeoTIFF with an affine transform and a geographic or projected CRS. Raster band scale and offset are applied. The editor also accepts elevation-grid JSON. |
 | Roads | GeoJSON FeatureCollection. A `LineString` or `MultiLineString` requires a positive full `width` property in metres. A `Polygon` or `MultiPolygon` supplies the footprint directly. |
 | Housing | GeoJSON FeatureCollection of polygons or multipolygons. An empty `features` array is accepted. |
 
-Declare the DEM's CRS in each GeoJSON with a named `crs` entry, as in the demo files, or use `--vector-crs EPSG:32613` to label untagged files whose coordinates are already in that CRS. Untagged GeoJSON defaults to EPSG:4326. The CLI checks CRS equality and uses all coordinates as supplied. Feature IDs are optional and must be unique within each input. A polygon may include a `properties.centerline` containing a GeoJSON `LineString` wholly inside its footprint. The inference method suits a single elongated corridor with one continuous transverse section per cut. Supply an explicit centreline or split complex or branching polygons.
+For georeferenced GeoJSON, declare its source CRS in a named `crs` entry or use `--vector-crs` to label untagged files. Untagged georeferenced GeoJSON defaults to EPSG:4326. Road widths in georeferenced GeoJSON are in metres. For arbitrary local coordinates, supply a drawing alignment and omit the named CRS. Feature IDs are optional and must be unique within each input. A polygon may include a `properties.centerline` containing a GeoJSON `LineString` wholly inside its footprint. The inference method suits a single elongated corridor with one continuous transverse section per cut. Supply an explicit centreline or split complex or branching polygons.
 
 ## Outputs
 
 | File | Contents |
 | --- | --- |
-| `terrain.npz` | Aligned `float64` elevation, `uint8` classification, and boolean validity arrays, plus JSON metadata with CRS WKT, six affine coefficients, pixel interpretation, units, and class labels. Code `0` maps to null and `1` maps to `road`. Invalid cells retain their source values and have code `0`. |
+| `terrain.npz` | Aligned `float64` elevation, `uint8` classification, and boolean validity arrays, plus JSON metadata with CRS WKT, six affine coefficients, pixel interpretation, units, and class labels. Codes are `0` for unclassified, `1` for road, `2` for water, and `3` for blocking. Invalid cells retain their source values and have code `0`. |
 | `report.json` | Original and fitted station elevations, grades, interval curvatures, junction elevations, driveway endpoints and grades, houses without a connection, roads without eligible pixels, and sampled edge discontinuities. |
 | `validation.html` | Interactive terrain and profile view. Large grids are downsampled for display. The archive retains the full grid. |
 
@@ -70,7 +130,7 @@ cell = {
 3. **Optimization.** OSQP minimizes $\sum_i w_i(z_i-h_i)^2+\lambda\sum_i L_i\kappa_i^2$ over the road network, where $h_i$ is the terrain sample and $w_i$ is half the length of each adjacent interval summed at station $i$. These weights account for unequal station spacing. Junctions constrain approach elevations to agree at a common crossing or at the closest centreline points of an identifiable endpoint connection. Coincident centreline segments and overlapping corridors without an identifiable at-grade connection are input errors.
 4. **Houses and road surface.** The median valid cell elevation within each footprint fixes the housing reference. Subpixel footprints with no cell centres use the interpolated terrain at an interior point. The nearest eligible road is connected by its shortest straight segment to the house, within the configured distance and clear of other housing interiors. The difference between the fixed house elevation and the fitted road-edge elevation is bounded by driveway length times maximum driveway grade. Touching footprints require equal elevations at the contact point and housing takes priority for shared boundary cells. Positive-area road and housing overlaps are rejected.
 5. **Cross slope and junctions.** Away from junctions, the crowned surface is the fitted profile at the projected station minus cross slope times lateral distance. Near-tied segment projections are blended in bends to keep the station continuous. At a junction, all approaches use one distance-weighted surface inside the shared footprint with a smooth transition to the individual crowns. Grade and curvature limits apply to longitudinal centreline profiles. Junction blending can produce steeper grades away from the centreline.
-6. **Grid and diagnostics.** Rasterization replaces each valid road cell based on its centre. The original affine transform, extent, resolution, and validity mask are retained. Edge diagnostics compare the modelled road surface with the original DEM at the same location along exposed boundaries. Boundary samples are spaced by at most the shorter raster pixel dimension. Samples without a valid terrain value are counted, and reported discontinuities are left in place. A corridor narrower than the grid spacing can produce zero road cells.
+6. **Grid and diagnostics.** Rasterization replaces each valid road cell based on its centre. The working grid's affine transform, extent, resolution, and validity mask are retained. Edge diagnostics compare the modelled road surface with the working DEM at the same location along exposed boundaries. Boundary samples are spaced by at most the shorter raster pixel dimension. Samples without a valid terrain value are counted, and reported discontinuities are left in place. A corridor narrower than the grid spacing can produce zero road cells.
 
 The CLI reports infeasible bounds explicitly and exits with status 2 before creating output for that run. The report identifies houses that have no eligible driveway within the search distance.
 

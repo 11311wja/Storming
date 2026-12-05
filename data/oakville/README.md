@@ -1,0 +1,13 @@
+# Oakville test area
+
+This 540 × 540 m sample covers part of west Oakville around Rebecca Street and Millward Avenue. The supplied files use **NAD83 / UTM zone 17N (EPSG:26917)**. The elevation GeoTIFF has 1 m cells and covers easting 603700–604240 m and northing 4806100–4806640 m. Elevations range from about 87 to 94 m.
+
+| File | Source and preparation |
+| --- | --- |
+| `dem.tif` | Ontario's lidar-derived bare-earth DTM, exported as 540 × 540 floating-point cells in EPSG:26917 and compressed without changing the exported elevation values. [Ontario Data Catalogue](https://data.ontario.ca/en/dataset/ontario-digital-terrain-model-lidar-derived/resource/4f4483c5-3baf-4265-ba1b-bb1cd2a42899) · [GeoTIFF export request](https://ws.geoservices.lrc.gov.on.ca/arcgis5/rest/services/Elevation/Ontario_DTM_LidarDerived/ImageServer/exportImage?bbox=603700,4806100,604240,4806640&bboxSR=26917&imageSR=26917&size=540,540&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image) |
+| `roads.geojson` | Ontario Road Network centrelines. Matching street segments were joined at millimetre precision where possible, clipped 7 m inside the tile, and pieces shorter than 3 m were omitted. A closed cul-de-sac loop was split for the profile solver. The 15 road features use assumed paved widths of 7 m for local roads, 8 m for collectors, and 11 m for arterial roads. [Ontario Road Network Composite](https://open.canada.ca/data/en/dataset/f61ce160-e432-4f4d-a06c-508b3da384f9) · [Road feature service](https://services1.arcgis.com/TJH5KDher0W13Kgo/arcgis/rest/services/Ontario_Road_Network_Composite_Service_GeoHub_View_EN/FeatureServer/5) |
+| `houses.geojson` | 304 valid Town of Oakville building footprints wholly within the tile. The layer can include garages and other buildings. The test model treats every included footprint as fixed. [Town building footprints](https://portal-exploreoakville.opendata.arcgis.com/datasets/ExploreOakville::building-footprints/about) · [Building feature service](https://services5.arcgis.com/QJebCdoMf4PF8fJP/arcgis/rest/services/Building_Footprints/FeatureServer/0) |
+
+Contains information made available under the [Open Government Licence – Ontario](https://www.ontario.ca/page/open-government-licence-ontario) and the [Open Government Licence – Town of Oakville](https://www.oakville.ca/getmedia/3cb7902a-2220-433e-8aed-24f326b745b9/town-hall-oakville-open-data-licence.pdf). [View the area on Google Maps](https://www.google.com/maps/@43.4030,-79.7160,16z).
+
+In the editor, **Oakville · 10 m per drawing unit** loads the same vectors expressed relative to `(603700, 4806100)` in 10 m units. The alignment fields are prefilled and the DEM stays at 1 m resolution.

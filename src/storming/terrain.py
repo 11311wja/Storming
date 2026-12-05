@@ -1,6 +1,8 @@
-"""Read and sample the original terrain in its native affine grid."""
+"""Read and sample elevation rasters in their metric working grid."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from math import hypot
 from pathlib import Path
 
 from affine import Affine
@@ -8,10 +10,17 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 import rasterio
 from rasterio.crs import CRS
+from rasterio.enums import Resampling
 from rasterio.errors import WindowError
 from rasterio.features import geometry_window
+from rasterio.io import DatasetReader
+from rasterio.vrt import WarpedVRT
+from rasterio.warp import calculate_default_transform
+from rasterio.windows import Window
 from shapely import intersects_xy
 from shapely.geometry.base import BaseGeometry
+
+from .spatial import elevation_factor, metric_crs
 
 
 @dataclass(frozen=True)
@@ -51,33 +60,103 @@ class Grid:
     def width(self) -> int:
         return self.shape[1]
 
+    @property
+    def centre(self) -> tuple[float, float]:
+        return self.transform * (self.width / 2, self.height / 2)
+
+    @property
+    def cell_size(self) -> tuple[float, float]:
+        affine = self.transform
+        return hypot(affine.a, affine.d), hypot(affine.b, affine.e)
+
+    @property
+    def corners(self) -> tuple[tuple[float, float], ...]:
+        corners = ((0, 0), (0, self.height), (self.width, self.height), (self.width, 0))
+        return tuple(self.transform * point for point in corners)
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        x, y = zip(*self.corners)
+        return min(x), min(y), max(x), max(y)
+
+    def for_display(self, max_side: int) -> "Grid":
+        longest_side = max(self.shape)
+        if longest_side <= max_side:
+            return self
+        rows, cols = ((size * max_side + longest_side - 1) // longest_side for size in self.shape)
+        return Grid(
+            (rows, cols), self.transform * Affine.scale(self.width / cols, self.height / rows),
+            self.crs, self.pixel_interpretation,
+        )
+
+
+def terrain_grids(source: DatasetReader, normalize: bool = True) -> tuple[Grid, Grid]:
+    """Return the native and working grid without reading any elevation cells."""
+    if source.driver != "GTiff" or source.count != 1:
+        raise ValueError("Choose a single-band elevation GeoTIFF.")
+    crs = source.crs
+    if not crs or not (crs.is_projected or crs.is_geographic):
+        raise ValueError("The elevation GeoTIFF must declare a geographic or projected coordinate system.")
+    elevation_factor(source.units[0])
+    if np.issubdtype(np.dtype(source.dtypes[0]), np.complexfloating):
+        raise ValueError("Elevations must be real numbers.")
+    if source.transform.is_degenerate or not np.isfinite(source.transform[:6]).all():
+        raise ValueError("The GeoTIFF must have an invertible affine transform.")
+    native = Grid(source.shape, source.transform, crs, source.tags().get("AREA_OR_POINT", "Area"))
+    working_crs = metric_crs(crs, *native.centre) if normalize else crs
+    if working_crs == crs:
+        return native, native
+    transform, width, height = calculate_default_transform(crs, working_crs, source.width, source.height, *source.bounds)
+    return native, Grid((height, width), transform, working_crs, native.pixel_interpretation)
+
+
+def elevation_reader(source: DatasetReader, target: Grid):
+    """Read the target grid on demand, with a bounded GDAL warp buffer."""
+    if source.crs == target.crs and source.transform == target.transform and source.shape == target.shape:
+        return nullcontext(source)
+    return WarpedVRT(
+        source, crs=target.crs, transform=target.transform, width=target.width, height=target.height,
+        resampling=Resampling.bilinear, dtype="float64", nodata=np.nan, warp_mem_limit=64,
+    )
+
+
+def read_elevations(
+    reader: DatasetReader | WarpedVRT, source: DatasetReader, *, window: Window | None = None,
+    out_shape: tuple[int, int] | None = None,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    elevation = reader.read(1, window=window, out_shape=out_shape, out_dtype="float64", resampling=Resampling.bilinear)
+    valid = reader.read_masks(1, window=window, out_shape=out_shape).astype(bool)
+    elevation *= source.scales[0]
+    elevation += source.offsets[0]
+    valid &= np.isfinite(elevation)
+    factor = elevation_factor(source.units[0])
+    if factor != 1:
+        np.multiply(elevation, factor, out=elevation, where=valid)
+        valid &= np.isfinite(elevation)
+    return elevation, valid
+
 
 @dataclass(frozen=True)
 class Terrain:
     grid: Grid
     elevation: NDArray[np.float64]
     valid: NDArray[np.bool_]
+    source_grid: Grid | None = None
 
     @classmethod
-    def load(cls, path: Path) -> "Terrain":
-        with rasterio.open(path) as source:
-            if source.driver != "GTiff" or source.count != 1:
-                raise ValueError("The elevation input must be a single-band GeoTIFF")
-            crs = source.crs
-            if not crs or not crs.is_projected or not np.isclose(crs.linear_units_factor[1], 1.0):
-                raise ValueError("The elevation GeoTIFF must use a projected CRS with metre units")
-            if source.units[0] and source.units[0].strip().lower() not in {
-                "m", "metre", "meter", "metres", "meters",
-            }:
-                raise ValueError(f"Expected metre elevations, found {source.units[0]!r}")
-            if np.issubdtype(np.dtype(source.dtypes[0]), np.complexfloating):
-                raise ValueError("Elevations must be real numbers")
-            if source.transform.is_degenerate or not np.isfinite(source.transform[:6]).all():
-                raise ValueError("The GeoTIFF must have an invertible affine transform")
-            grid = Grid(source.shape, source.transform, crs, source.tags().get("AREA_OR_POINT", "Area"))
-            elevation = source.read(1, out_dtype="float64") * source.scales[0] + source.offsets[0]
-            valid = (source.read_masks(1) != 0) & np.isfinite(elevation)
-        return cls(grid, elevation, valid)
+    def load(cls, path: Path, *, normalize: bool = True, max_cells: int | None = None) -> "Terrain":
+        with rasterio.Env(GDAL_CACHEMAX=64 * 1024 * 1024), rasterio.open(path, driver="GTiff") as source:
+            native, working = terrain_grids(source, normalize)
+            if max_cells is not None and working.width * working.height > max_cells:
+                raise ValueError(
+                    f"This terrain has {working.width * working.height:,} cells. "
+                    f"Use Site dimensions to bring it within {max_cells:,} cells before running."
+                )
+            with elevation_reader(source, working) as reader:
+                elevation, valid = read_elevations(reader, source)
+        if not valid.any():
+            raise ValueError("The elevation raster needs valid, finite terrain cells.")
+        return cls(working, elevation, valid, native if working is not native else None)
 
     def sample(self, x: ArrayLike, y: ArrayLike) -> NDArray[np.float64]:
         """Bilinearly interpolate valid neighbours, with no extrapolation past the raster."""

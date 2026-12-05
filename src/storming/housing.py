@@ -10,6 +10,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
 from .road_geometry import Road
+from .spatial import LocalPlan
 from .terrain import Terrain
 from .vector_inputs import read_features
 
@@ -32,25 +33,31 @@ class Driveway:
 
 
 def load_houses(
-    path: Path, terrain: Terrain, unlabelled_crs: str | None = None
+    path: Path, terrain: Terrain, unlabelled_crs: str | None = None, *,
+    plan: LocalPlan | None = None, omitted: list[str] | None = None,
 ) -> list[House]:
     houses = []
-    for house_id, geom, _ in read_features(path, terrain.grid.crs, unlabelled_crs):
+    for house_id, geom, _ in read_features(path, terrain.grid.crs, unlabelled_crs, plan=plan):
         if geom.geom_type not in {"Polygon", "MultiPolygon"}:
             raise ValueError(f"House {house_id!r}: expected a polygon")
         rows, cols = terrain.grid.cells_in(geom)
         valid = terrain.valid[rows, cols]
+        source = "footprint_median"
         if valid.any():
             elevation = float(np.median(terrain.elevation[rows[valid], cols[valid]]))
-            source = "footprint_median"
         elif len(rows):
-            raise ValueError(f"House {house_id!r}: all terrain cells within its footprint are NoData")
+            elevation = np.nan
         else:
             point = geom.representative_point()
             elevation = float(terrain.sample(point.x, point.y))
             source = "interpolated_subpixel_footprint"
         if not np.isfinite(elevation):
-            raise ValueError(f"House {house_id!r}: no valid reference elevation within its footprint")
+            if omitted is not None:
+                omitted.append(house_id)
+                continue
+            if len(rows):
+                raise ValueError(f"House {house_id!r}: all terrain cells within its footprint are NoData")
+            raise ValueError(f"House {house_id!r}: footprint has no valid terrain; check the map extent and alignment")
         houses.append(House(house_id, geom, elevation, source))
     return houses
 

@@ -82,6 +82,9 @@ def fit_profiles(
     for junction in junctions:
         for road_index, station in zip(junction.roads, junction.stations):
             anchors[road_index].append(station)
+    total_length = sum(road.line.length for road in roads)
+    if total_length / config.station_spacing + 2 * (len(roads) + len(junctions)) > 100_000:
+        raise ValueError("The model would exceed 100,000 profile stations; increase station spacing or check the map scale")
     stations, samples = [], []
     for road, anchors_on_road in zip(roads, anchors):
         station = station_geometry(road, config.station_spacing, anchors_on_road)
@@ -89,7 +92,11 @@ def fit_profiles(
         sample = terrain.sample(xy[:, 0], xy[:, 1])
         if not np.isfinite(sample).all():
             first = np.flatnonzero(~np.isfinite(sample))[0]
-            raise ValueError(f"Road {road.id!r}: no valid terrain at station {station[first]:.3f} m")
+            where = "its starting point" if first == 0 else f"{station[first]:.1f} m from its start"
+            raise ValueError(
+                f"Road {road.id!r} has no terrain elevation at {where}. "
+                "Move the road onto covered terrain or use an elevation map that covers the whole road."
+            )
         stations.append(station)
         samples.append(sample)
 
@@ -109,13 +116,15 @@ def fit_profiles(
         grade_limit = config.max_road_grade
         for j in range(start, end):
             constraints.add([(count + j, 1)], -grade_limit, grade_limit)
+        mode = roads[road_index].profile_mode
+        curvature_limit = 0.0 if mode == "straight" else config.max_vertical_curvature
         for j, length in zip(range(start, end - 1), step):
             g = count + j
             constraints.add([(j + 1, 1), (j, -1), (g, -length / 2), (g + 1, -length / 2)], 0, 0)
-            k = config.max_vertical_curvature
-            constraints.add([(g + 1, 1 / length), (g, -1 / length)], -k, k)
+            constraints.add([(g + 1, 1 / length), (g, -1 / length)], -curvature_limit, curvature_limit)
         # Integrated squared curvature yields a tridiagonal block on the grades.
-        curvature_weights.append(config.smoothness / step)
+        weight_scale = 10 if mode == "smoother" else 1
+        curvature_weights.append(config.smoothness * weight_scale / step)
 
     grade_blocks = []
     for weight in curvature_weights:

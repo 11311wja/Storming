@@ -27,11 +27,14 @@ class Config:
                 raise ValueError(f"Invalid value for {field.name}: {value}")
 
     @classmethod
-    def load(cls, path: Path) -> "Config":
-        values = json.loads(path.read_text(encoding="utf-8"))
+    def from_values(cls, values: object) -> "Config":
         if not isinstance(values, dict):
             raise ValueError("Configuration must be a JSON object")
         unknown = values.keys() - {field.name for field in fields(cls)}
         if unknown:
             raise ValueError(f"Unknown configuration keys: {', '.join(sorted(unknown))}")
         return cls(**values)
+
+    @classmethod
+    def load(cls, path: Path) -> "Config":
+        return cls.from_values(json.loads(path.read_text(encoding="utf-8")))

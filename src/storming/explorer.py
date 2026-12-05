@@ -1,27 +1,21 @@
 """Write an offline 2D map using the same elevation and vectors as the solver."""
 
-import base64
 from html import escape
 from importlib.resources import files
 import json
 from pathlib import Path
 from string import Template
 
-import numpy as np
 from shapely import union_all
 from shapely.geometry import mapping
 
+from .areas import Area
 from .housing import House
+from .rasterization import CellType
 from .road_geometry import Road
 from .terrain import Terrain
-
-
-def _download(path: Path, media_type: str) -> dict[str, str]:
-    return {
-        "name": path.name,
-        "type": media_type,
-        "content": base64.b64encode(path.read_bytes()).decode("ascii"),
-    }
+from .terrain_display import display_terrain
+from .view_assets import file_href, web_asset
 
 
 def write_explorer(
@@ -34,35 +28,30 @@ def write_explorer(
     houses_path: Path,
     label: str,
     show_result: bool,
+    editor_url: str | None = None,
+    *,
+    asset_dir: Path | None = None,
+    areas: dict[CellType, list[Area]] | None = None,
+    area_paths: dict[CellType, Path] | None = None,
 ) -> None:
-    grid = terrain.grid
-    corners = [
-        grid.transform * (col, row)
-        for col, row in ((0, 0), (grid.width, 0), (grid.width, grid.height), (0, grid.height))
-    ]
-    x, y = zip(*corners)
-    valid_values = terrain.elevation[terrain.valid]
-    values = np.where(terrain.valid, terrain.elevation, np.nan).astype("<f8", copy=False)
     payload = {
-        "rows": grid.height,
-        "cols": grid.width,
-        "crs": grid.crs.to_string(),
-        "bounds": [min(x), min(y), max(x), max(y)],
-        "transform": list(grid.transform[:6]),
-        "elevationRange": [float(valid_values.min()), float(valid_values.max())],
-        "elevationData": base64.b64encode(values.tobytes()).decode("ascii"),
+        **display_terrain(terrain),
         "corridor": mapping(union_all([road.footprint for road in roads])),
         "roads": [
             {"id": road.id, "line": mapping(road.line), "footprint": mapping(road.footprint)}
             for road in roads
         ],
         "houses": [{"id": house.id, "footprint": mapping(house.footprint)} for house in houses],
-        "files": {
-            "dem": _download(dem_path, "image/tiff"),
-            "roads": _download(roads_path, "application/geo+json"),
-            "houses": _download(houses_path, "application/geo+json"),
+        "areas": {
+            cell.name.lower(): [{"id": area.id, "footprint": mapping(area.footprint)} for area in polygons]
+            for cell, polygons in (areas or {}).items() if polygons
         },
     }
+    data = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    path.with_name("explorer-data.js").write_text(f"window.stormingExplorerData = {data};\n", encoding="utf-8")
+    asset_dir = asset_dir if asset_dir is not None else path.parent / "assets"
+    css = web_asset(asset_dir, "explorer.css")
+    javascript = web_asset(asset_dir, "explorer.js")
     web = files("storming").joinpath("web")
     template = Template(web.joinpath("explorer.html").read_text(encoding="utf-8"))
     result_link = (
@@ -71,11 +60,30 @@ def write_explorer(
     )
     path.write_text(
         template.substitute(
-            css=web.joinpath("explorer.css").read_text(encoding="utf-8"),
-            javascript=web.joinpath("explorer.js").read_text(encoding="utf-8"),
+            css=file_href(css, path),
+            javascript=file_href(javascript, path),
             label=escape(label),
-            payload=json.dumps(payload, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c"),
+            dem_href=file_href(dem_path, path),
+            dem_name=escape(dem_path.name),
+            roads_href=file_href(roads_path, path),
+            roads_name=escape(roads_path.name),
+            houses_href=file_href(houses_path, path),
+            houses_name=escape(houses_path.name),
+            area_layers="".join(
+                f'<label><span class="swatch {key}"></span><span>{key.title()}</span>'
+                f'<input type="checkbox" data-layer="{key}" checked></label>'
+                for key in payload["areas"]
+            ),
+            area_downloads="".join(
+                f'<a href="{file_href(source, path)}" download="{escape(source.name)}">'
+                f'<span class="download-icon" aria-hidden="true">↓</span>{cell.name.title()} GeoJSON</a>'
+                for cell, source in (area_paths or {}).items() if cell.name.lower() in payload["areas"]
+            ),
             result_link=result_link,
+            editor_link=(
+                f'<a class="result-link" href="{escape(editor_url)}">Edit inputs</a>'
+                if editor_url else ""
+            ),
         ),
         encoding="utf-8",
     )

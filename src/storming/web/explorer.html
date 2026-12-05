@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Terrain explorer · Storming</title>
-  <style>$css</style>
+  <link rel="stylesheet" href="$css">
+  <script defer src="explorer-data.js"></script>
+  <script defer src="$javascript"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Storming</div>
-    $result_link
+    <div class="header-actions">$editor_link $result_link</div>
   </header>
 
   <main class="workspace">
@@ -51,6 +53,7 @@
             <label><span class="swatch contours"></span><span>Contours</span><input type="checkbox" data-layer="contours" checked></label>
             <label><span class="swatch roads"></span><span>Roads</span><input type="checkbox" data-layer="roads" checked></label>
             <label><span class="swatch houses"></span><span>Housing</span><input type="checkbox" data-layer="houses" checked></label>
+            $area_layers
           </div>
         </section>
 
@@ -62,18 +65,13 @@
 
         <section class="inputs" aria-labelledby="inputs-heading">
           <h2 id="inputs-heading">Input files</h2>
-          <a data-download="dem"><span class="download-icon" aria-hidden="true">↓</span>Elevation GeoTIFF</a>
-          <a data-download="roads"><span class="download-icon" aria-hidden="true">↓</span>Roads GeoJSON</a>
-          <a data-download="houses"><span class="download-icon" aria-hidden="true">↓</span>Housing GeoJSON</a>
+          <a href="$dem_href" download="$dem_name"><span class="download-icon" aria-hidden="true">↓</span>Elevation GeoTIFF</a>
+          <a href="$roads_href" download="$roads_name"><span class="download-icon" aria-hidden="true">↓</span>Roads GeoJSON</a>
+          <a href="$houses_href" download="$houses_name"><span class="download-icon" aria-hidden="true">↓</span>Housing GeoJSON</a>
+          $area_downloads
         </section>
       </aside>
     </div>
   </main>
-  <script id="map-data" type="application/json">$payload</script>
-  <script>
-    (() => {
-      $javascript
-    })();
-  </script>
 </body>
 </html>

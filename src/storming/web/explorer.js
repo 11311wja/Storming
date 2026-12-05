@@ -1,6 +1,11 @@
 "use strict";
 
-const data = JSON.parse(document.querySelector("#map-data").textContent);
+(() => {
+const data = window.stormingExplorerData;
+if (!data) {
+  document.querySelector("#readout").textContent = "Could not open the map. Keep the result files together and reopen the page.";
+  return;
+}
 const map = document.querySelector("#map");
 const ctx = map.getContext("2d");
 const scaleBar = document.querySelector("#scale");
@@ -9,10 +14,9 @@ const [left, bottom, right, top] = data.bounds;
 const [a, b, c, d, e, f] = data.transform;
 const mapWidth = right - left;
 const mapHeight = top - bottom;
-const [minimum, maximum] = data.elevationRange;
-const elevationBytes = Uint8Array.from(atob(data.elevationData), character => character.charCodeAt(0));
-const elevations = new DataView(elevationBytes.buffer);
-const elevationAt = index => elevations.getFloat64(index * 8, true);
+const [minimum, maximum] = data.elevationRange ?? [0, 0];
+const elevationAt = index => data.elevations[index] ?? NaN;
+const reduced = data.rows !== data.gridRows || data.cols !== data.gridCols;
 const idleHint = readout.textContent;
 const formatter = new Intl.NumberFormat("en-US", {maximumFractionDigits: 1});
 const number = value => formatter.format(value);
@@ -26,13 +30,8 @@ let drawQueued = false;
 
 document.querySelector("#extent").textContent = `${number(mapWidth)} × ${number(mapHeight)} m`;
 document.querySelector("#projection").textContent = data.crs;
-document.querySelector("#min-elevation").textContent = number(minimum);
-document.querySelector("#max-elevation").textContent = number(maximum);
-for (const link of document.querySelectorAll("[data-download]")) {
-  const file = data.files[link.dataset.download];
-  link.href = `data:${file.type};base64,${file.content}`;
-  link.download = file.name;
-}
+document.querySelector("#min-elevation").textContent = data.elevationRange ? number(minimum) : "—";
+document.querySelector("#max-elevation").textContent = data.elevationRange ? number(maximum) : "—";
 
 function pixelsToMap(col, row) {
   return [a * col + b * row + c - left, top - (d * col + e * row + f)];
@@ -46,7 +45,7 @@ function addLine(path, positions, project, close = false) {
 
 function polygonPath(geometry) {
   const path = new Path2D();
-  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : (geometry.coordinates ?? []);
   for (const polygon of polygons) {
     for (const ring of polygon) addLine(path, ring, (x, y) => [x - left, top - y], true);
   }
@@ -62,6 +61,10 @@ const roadPaths = data.roads.map(road => {
   return {...road, line, footprint: polygonPath(road.footprint)};
 });
 const housePaths = data.houses.map(house => ({...house, footprint: polygonPath(house.footprint)}));
+const areaStyles = {water: ["#69bce7", "#22536f"], blocking: ["#b58acb", "#513365"]};
+const areaPaths = Object.fromEntries(Object.entries(data.areas ?? {}).map(([key, areas]) => [
+  key, areas.map(area => ({...area, footprint: polygonPath(area.footprint)})),
+]));
 
 function makeRaster() {
   const raster = document.createElement("canvas");
@@ -147,6 +150,15 @@ function draw() {
     ctx.lineWidth = 0.8 / scale;
     ctx.strokeStyle = layers.terrain.checked ? "#15374675" : "#99a9b5";
     ctx.stroke(contours);
+  }
+  for (const [key, paths] of Object.entries(areaPaths)) {
+    if (!layers[key]?.checked) continue;
+    [ctx.fillStyle, ctx.strokeStyle] = areaStyles[key];
+    ctx.lineWidth = 1.4 / scale;
+    for (const {footprint} of paths) {
+      ctx.fill(footprint, "evenodd");
+      ctx.stroke(footprint);
+    }
   }
   if (layers.roads.checked) {
     ctx.fillStyle = "#fff4b6";
@@ -254,10 +266,12 @@ function inspect(point) {
   ctx.save();
   ctx.resetTransform();
   const feature = (layers.houses.checked && featureAt(housePaths, x, y))
-    || (layers.roads.checked && featureAt(roadPaths, x, y));
+    || (layers.roads.checked && featureAt(roadPaths, x, y))
+    || (layers.blocking?.checked && featureAt(areaPaths.blocking, x, y))
+    || (layers.water?.checked && featureAt(areaPaths.water, x, y));
   ctx.restore();
   const elevation = elevationAt(row * data.cols + col);
-  const sample = Number.isNaN(elevation) ? "No elevation data" : `${number(elevation)} m elevation`;
+  const sample = Number.isNaN(elevation) ? "No elevation data" : `${reduced ? "≈ " : ""}${number(elevation)} m elevation`;
   readout.textContent = [feature?.id, sample, `${number(east)} E · ${number(north)} N`].filter(Boolean).join("  |  ");
 }
 
@@ -324,3 +338,4 @@ map.addEventListener("keydown", event => {
 });
 new ResizeObserver(measure).observe(map);
 measure();
+})();

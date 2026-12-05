@@ -3,10 +3,12 @@
 from dataclasses import asdict, dataclass
 
 import numpy as np
+from shapely import STRtree
 
+from .areas import Area
 from .config import Config
 from .housing import House, connect_houses
-from .rasterization import CellType, RasterizedTerrain, edge_report, rasterize
+from .rasterization import AREA_TYPES, CellType, RasterizedTerrain, edge_report, rasterize
 from .road_geometry import Road, find_junctions
 from .road_optimization import Profile, fit_profiles, surface_elevation
 from .road_surface import Surface
@@ -20,14 +22,25 @@ class Generation:
     report: dict
 
 
-def generate(terrain: Terrain, roads: list[Road], houses: list[House], config: Config) -> Generation:
-    if not roads:
-        raise ValueError("At least one road is required")
-    driveways = connect_houses(houses, roads, config.max_driveway_distance)
-    junctions = find_junctions(roads)
+def generate(
+    terrain: Terrain, roads: list[Road], houses: list[House], config: Config,
+    *, areas: dict[CellType, list[Area]] | None = None,
+) -> Generation:
+    zones = [(cell, area) for cell in AREA_TYPES for area in (areas or {}).get(cell, ())]
+    if not roads and not zones:
+        raise ValueError("Add a road, water area, or blocking area before running.")
+    polygons = [area.footprint for _, area in zones]
+    tree = STRtree(polygons)
+    for road in roads:
+        for index in tree.query(road.footprint, predicate="intersects"):
+            if road.footprint.intersection(polygons[index]).area > 0:
+                cell, area = zones[index]
+                raise ValueError(f"Road {road.id!r} overlaps {cell.name.lower()} area {area.id!r}. Move the road or area and run again.")
+    driveways = connect_houses(houses, roads, config.max_driveway_distance) if roads else []
+    junctions = find_junctions(roads) if roads else []
     surface = Surface(roads, junctions, config)
-    profiles = fit_profiles(terrain, roads, junctions, driveways, surface, config)
-    raster = rasterize(terrain, roads, houses, surface, profiles)
+    profiles = fit_profiles(terrain, roads, junctions, driveways, surface, config) if roads else []
+    raster = rasterize(terrain, roads, houses, surface, profiles, areas=areas)
     edges = edge_report(terrain, roads, surface, profiles, config.edge_jump_threshold)
 
     connections = {driveway.house.id: driveway for driveway in driveways}
@@ -68,6 +81,7 @@ def generate(terrain: Terrain, roads: list[Road], houses: list[House], config: C
     road_report = [
         {
             "id": road.id,
+            "profile_mode": road.profile_mode,
             "station": profile.station.tolist(),
             "terrain_elevation": profile.original.tolist(),
             "road_elevation": profile.elevation.tolist(),
@@ -82,6 +96,8 @@ def generate(terrain: Terrain, roads: list[Road], houses: list[House], config: C
     report = {
         "config": asdict(config),
         "road_cells": int(np.count_nonzero(raster.classification == CellType.ROAD)),
+        "water_cells": int(np.count_nonzero(raster.classification == CellType.WATER)),
+        "blocking_cells": int(np.count_nonzero(raster.classification == CellType.BLOCKING)),
         "roads_without_gridded_surface": [road.id for road in roads if road.id not in sampled],
         "roads": road_report,
         "junctions": junction_report,

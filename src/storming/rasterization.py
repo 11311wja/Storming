@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from shapely import STRtree, get_parts, points, union_all
 
+from .areas import Area
 from .housing import House
 from .road_geometry import POSITION_TOLERANCE, Road
 from .road_optimization import Profile, surface_elevation
@@ -18,9 +19,13 @@ from .terrain import Terrain
 class CellType(IntEnum):
     UNCLASSIFIED = 0
     ROAD = 1
+    WATER = 2
+    BLOCKING = 3
 
 
-CELL_TYPES = {int(CellType.UNCLASSIFIED): None, int(CellType.ROAD): "road"}
+CELL_TYPES = {int(cell): cell.name.lower() for cell in CellType}
+CELL_TYPES[CellType.UNCLASSIFIED] = None
+AREA_TYPES = (CellType.WATER, CellType.BLOCKING)
 
 
 @dataclass(frozen=True)
@@ -31,10 +36,16 @@ class RasterizedTerrain:
 
 
 def rasterize(
-    terrain: Terrain, roads: list[Road], houses: list[House], surface: Surface, profiles: list[Profile]
+    terrain: Terrain, roads: list[Road], houses: list[House], surface: Surface, profiles: list[Profile],
+    *, areas: dict[CellType, list[Area]] | None = None,
 ) -> RasterizedTerrain:
     elevation = terrain.elevation.copy()
     classification = np.full(terrain.grid.shape, CellType.UNCLASSIFIED, dtype=np.uint8)
+    for cell in AREA_TYPES:
+        for area in (areas or {}).get(cell, ()):
+            rows, cols = terrain.grid.cells_in(area.footprint)
+            valid = terrain.valid[rows, cols]
+            classification[rows[valid], cols[valid]] = cell
     eligible = terrain.valid.copy()
     for house in houses:
         rows, cols = terrain.grid.cells_in(house.footprint)
@@ -63,6 +74,11 @@ def edge_report(
     boundary = union_all(footprints).boundary
     affine = terrain.grid.transform
     spacing = min(hypot(affine.a, affine.d), hypot(affine.b, affine.e))
+    if not roads:
+        return {
+            "threshold": threshold, "maximum_sample_spacing": spacing,
+            "sample_count": 0, "skipped_samples": 0, "max_abs_jump": None, "significant_jumps": [],
+        }
     samples = []
     for ring in get_parts(boundary):
         coordinates = np.asarray(ring.coords)

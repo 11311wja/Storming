@@ -12,9 +12,11 @@ from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from .vector_inputs import geometry_from_json, read_features
+from .spatial import LocalPlan
 
 
 POSITION_TOLERANCE = 1e-7  # metres
+PROFILE_MODES = {"default", "smoother", "straight"}
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class Road:
     line: LineString
     footprint: BaseGeometry
     width: float
+    profile_mode: str = "default"
 
 
 @dataclass(frozen=True)
@@ -61,11 +64,18 @@ def _polygon_axis(polygon: BaseGeometry, spacing: float, road_id: str) -> LineSt
 
 
 def load_roads(
-    path: Path, crs: CRS, spacing: float, unlabelled_crs: str | None = None
+    path: Path, crs: CRS, spacing: float, unlabelled_crs: str | None = None,
+    *, plan: LocalPlan | None = None, profiles: dict[str, str] | None = None, allow_empty: bool = False,
 ) -> list[Road]:
     roads = []
     ids = set()
-    for road_id, geom, props in read_features(path, crs, unlabelled_crs):
+    overrides = profiles or {}
+    unused = set(overrides)
+    for road_id, geom, props in read_features(path, crs, unlabelled_crs, plan=plan):
+        unused.discard(road_id)
+        mode = overrides.get(road_id, props.get("profile", "default"))
+        if not isinstance(mode, str) or mode not in PROFILE_MODES:
+            raise ValueError(f"Road {road_id!r}: profile must be default, smoother, or straight")
         if geom.geom_type not in {"LineString", "MultiLineString", "Polygon", "MultiPolygon"}:
             raise ValueError(f"Road {road_id!r}: expected a line or polygon")
         if geom.geom_type == "MultiLineString":
@@ -98,8 +108,10 @@ def load_roads(
                 raise ValueError(f"Road {part_id!r}: use an open, simple centreline of nonzero length")
             if footprint.is_empty or footprint.area == 0:
                 raise ValueError(f"Road {part_id!r}: footprint is too narrow to represent in the input CRS")
-            roads.append(Road(part_id, line, footprint, float(width)))
-    if not roads:
+            roads.append(Road(part_id, line, footprint, float(width), mode))
+    if unused:
+        raise ValueError(f"Profile settings refer to unknown road IDs: {', '.join(sorted(unused))}")
+    if not roads and not allow_empty:
         raise ValueError("The road map contains no roads")
     return roads
 

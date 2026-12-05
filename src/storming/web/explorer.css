@@ -70,6 +70,7 @@ button, a[href], input { cursor: pointer; }
 }
 
 .result-link:hover, .map-actions button:hover, .inputs a:hover { background: #edf3ff; }
+.header-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .workspace { max-width: 1900px; margin: auto; padding: 20px 24px 28px; }
 .intro { padding: 0 7px; margin-bottom: 26px; }
 h1, h2, p { margin: 0; }
@@ -147,6 +148,8 @@ h1 { font-size: clamp(30px, 2.6vw, 41px); line-height: 1.14; letter-spacing: -.0
 .swatch.contours { background: #cfe1cf; }
 .swatch.roads { background: var(--road); }
 .swatch.houses { background: var(--house); }
+.swatch.water { background: #69bce7; }
+.swatch.blocking { background: #b58acb; }
 .layers input {
   appearance: none;
   width: 56px;

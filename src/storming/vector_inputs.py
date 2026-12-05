@@ -3,11 +3,14 @@
 import json
 from pathlib import Path
 
-from rasterio.crs import CRS
-from shapely import force_2d, get_coordinates
-from shapely.geometry import shape
-from shapely.geometry.base import BaseGeometry
 import numpy as np
+from rasterio.crs import CRS
+from rasterio.warp import transform as project_coordinates
+from shapely import force_2d, get_coordinates, transform
+from shapely.geometry import mapping, shape
+from shapely.geometry.base import BaseGeometry
+
+from .spatial import LocalPlan
 
 
 def geometry_from_json(value: dict, label: str) -> BaseGeometry:
@@ -23,12 +26,14 @@ def geometry_from_json(value: dict, label: str) -> BaseGeometry:
 
 
 def read_features(
-    path: Path, crs: CRS, unlabelled_crs: str | None = None
+    path: Path, crs: CRS, unlabelled_crs: str | None = None, *, plan: LocalPlan | None = None
 ) -> list[tuple[str, BaseGeometry, dict]]:
     document = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(document, dict) or document.get("type") != "FeatureCollection":
         raise ValueError(f"{path}: expected a GeoJSON FeatureCollection")
     if "crs" in document:
+        if plan is not None:
+            raise ValueError(f"{path}: local drawing mode requires a map without a named GeoJSON CRS")
         declared = document["crs"]
         try:
             name = declared["properties"]["name"]
@@ -38,8 +43,24 @@ def read_features(
             raise ValueError(f"{path}: expected a named GeoJSON CRS") from error
     else:
         name = unlabelled_crs or "EPSG:4326"
-    if CRS.from_user_input(name) != crs:
-        raise ValueError(f"{path}: vector CRS {name} does not match elevation CRS {crs}")
+    source_crs = CRS.from_user_input(name) if plan is None else None
+
+    def project(geometry: BaseGeometry, label: str) -> BaseGeometry:
+        if plan is not None:
+            aligned = transform(geometry, plan.project, interleaved=False)
+        elif source_crs != crs:
+            def convert(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                if source_crs.is_geographic and ((np.abs(x) > 180).any() or (np.abs(y) > 90).any()):
+                    raise ValueError(f"{label}: coordinates fall outside {source_crs}; check the map's CRS or drawing scale")
+                new_x, new_y = project_coordinates(source_crs, crs, x, y)
+                return np.asarray(new_x), np.asarray(new_y)
+
+            aligned = transform(geometry, convert, interleaved=False)
+        else:
+            return geometry
+        if not np.isfinite(get_coordinates(aligned)).all() or not aligned.is_valid:
+            raise ValueError(f"{label}: invalid geometry after alignment; check the source CRS or local plan settings")
+        return aligned
 
     features = document.get("features")
     if not isinstance(features, list):
@@ -58,5 +79,12 @@ def read_features(
             raise ValueError(f"{path}: duplicate feature ID {feature_id!r}")
         seen.add(feature_id)
         label = f"{path}, feature {feature_id!r}"
-        result.append((feature_id, geometry_from_json(feature.get("geometry"), label), properties))
+        geometry = project(geometry_from_json(feature.get("geometry"), label), label)
+        properties = properties.copy()
+        if "centerline" in properties:
+            centre = geometry_from_json(properties["centerline"], label + " centreline")
+            properties["centerline"] = mapping(project(centre, label))
+        if plan is not None and plan.widths_in_plan_units and type(properties.get("width")) in {int, float}:
+            properties["width"] *= plan.metres_per_unit
+        result.append((feature_id, geometry, properties))
     return result

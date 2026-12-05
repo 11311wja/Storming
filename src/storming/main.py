@@ -8,12 +8,11 @@ from rasterio.errors import RasterioError
 from shapely.errors import ShapelyError
 
 from .config import Config
-from .export import save_map
-from .housing import load_houses
-from .pipeline import generate
-from .road_geometry import load_roads
+from .file_pipeline import run_files
+from .rasterization import AREA_TYPES
 from .road_optimization import OptimizationError
-from .terrain import Terrain
+from .spatial import LocalPlan
+from .view_assets import plotly_asset_name
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,41 +23,46 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, type=Path, help="directory for the terrain archive and reports")
     parser.add_argument("--config", type=Path, help="JSON file overriding engineering parameters")
     parser.add_argument("--vector-crs", help="CRS of GeoJSON files without a named CRS, e.g. EPSG:32613")
+    parser.add_argument("--road-plan", type=Path, help="alignment JSON for untagged local road coordinates")
+    parser.add_argument("--house-plan", type=Path, help="alignment JSON for untagged local housing coordinates")
+    for cell in AREA_TYPES:
+        layer = cell.name.lower()
+        parser.add_argument(f"--{layer}", type=Path, help=f"{cell.name.title()} polygon GeoJSON")
+        parser.add_argument(f"--{layer}-plan", type=Path, help=f"alignment JSON for local {layer} coordinates")
     parser.add_argument("--no-view", action="store_true", help="skip the interactive 3D HTML output")
     parser.add_argument("--explorer", action="store_true", help="export an offline 2D elevation and layout explorer")
     parser.add_argument("--map-label", default="Elevation and 2D site layout", help="subtitle in the 2D explorer")
     args = parser.parse_args(argv)
 
     try:
-        output_paths = [args.out / name for name in ("terrain.npz", "report.json", "validation.html")]
-        explorer_path = args.out / "explorer.html"
-        inputs = {path.resolve() for path in (args.dem, args.roads, args.houses, args.config) if path}
-        active_outputs = output_paths[:2] if args.no_view else output_paths
+        outputs = ["terrain.npz", "report.json"]
+        if not args.no_view:
+            outputs.extend((
+                "validation.html", "validation-data.js", "assets/validation.js", f"assets/{plotly_asset_name()}",
+            ))
         if args.explorer:
-            active_outputs = [*active_outputs, explorer_path]
-        if inputs.intersection(path.resolve() for path in active_outputs):
+            outputs.extend(("explorer.html", "explorer-data.js", "assets/explorer.css", "assets/explorer.js"))
+        area_paths = {cell: getattr(args, cell.name.lower()) for cell in AREA_TYPES if getattr(args, cell.name.lower())}
+        plan_files = {
+            cell: getattr(args, f"{cell.name.lower()}_plan")
+            for cell in area_paths if getattr(args, f"{cell.name.lower()}_plan")
+        }
+        inputs = {
+            path.resolve() for path in (args.dem, args.roads, args.houses, args.config, args.road_plan, args.house_plan)
+            if path
+        }
+        inputs.update(path.resolve() for path in (*area_paths.values(), *plan_files.values()))
+        if inputs.intersection((args.out / name).resolve() for name in outputs):
             raise ValueError("An output path would overwrite an input file")
         config = Config.load(args.config) if args.config else Config()
-        terrain = Terrain.load(args.dem)
-        roads = load_roads(args.roads, terrain.grid.crs, config.station_spacing, args.vector_crs)
-        houses = load_houses(args.houses, terrain, args.vector_crs)
-        result = generate(terrain, roads, houses, config)
-        args.out.mkdir(parents=True, exist_ok=True)
-        save_map(output_paths[0], terrain, result.raster)
-        output_paths[1].write_text(
-            json.dumps(result.report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        result = run_files(
+            args.dem, args.roads, args.houses, args.out, config, vector_crs=args.vector_crs,
+            view_3d=not args.no_view, map_label=args.map_label if args.explorer else None,
+            road_plan=LocalPlan.parse(json.loads(args.road_plan.read_text(encoding="utf-8"))) if args.road_plan else None,
+            house_plan=LocalPlan.parse(json.loads(args.house_plan.read_text(encoding="utf-8"))) if args.house_plan else None,
+            area_paths=area_paths,
+            area_plans={cell: LocalPlan.parse(json.loads(path.read_text(encoding="utf-8"))) for cell, path in plan_files.items()},
         )
-        if not args.no_view:
-            from .visualization import write_view
-
-            write_view(output_paths[2], terrain, result.raster, roads, houses, result.profiles)
-        if args.explorer:
-            from .explorer import write_explorer
-
-            write_explorer(
-                explorer_path, terrain, roads, houses, args.dem, args.roads, args.houses,
-                args.map_label, show_result=not args.no_view,
-            )
     except OptimizationError as error:
         parser.exit(2, f"Optimization error: {error}\n")
     except (OSError, ValueError, RasterioError, ShapelyError) as error:
