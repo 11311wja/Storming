@@ -3,6 +3,7 @@
 import argparse
 from contextlib import nullcontext
 from dataclasses import asdict
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
@@ -19,9 +20,13 @@ from shapely.errors import ShapelyError
 from shapely.geometry import mapping, shape
 
 from .config import Config
+from .drainage import MAX_DRAINAGE_CELLS, design_drainage, export_design, selected_region
+from .drainage_optimizer import DrainageConfig
 from .editor_inputs import MAX_MODEL_CELLS, TerrainResolver, terrain_input, write_dem, write_vector
 from .editor_preview import layer_preview, preview_terrain, resize_terrain
-from .file_pipeline import run_files
+from .file_pipeline import model_files, run_files
+from .model_extent import working_dem
+from .ontario import SOURCES, OntarioSite, download_terrain, find_places
 from .rasterization import AREA_TYPES
 from .road_optimization import OptimizationError
 from .spatial import LocalPlan
@@ -32,11 +37,13 @@ MAX_UPLOAD_BYTES = 1024 * 1024 * 1024
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 RESULT_ROUTE = re.compile(r"/runs/([0-9a-f]{32})/([^/]+)")
 STORED_ROUTE = re.compile(r"/api/runs/([0-9a-f]{32})")
+DRAINAGE_ROUTE = re.compile(r"/drainage/([0-9a-f]{32})/storm-drainage.zip")
 EXAMPLES = {
     "/api/example": ("real", "neighborhood"),
     "/api/examples/boulder": ("real", "neighborhood"),
     "/api/examples/oakville": ("oakville", "oakville"),
     "/api/examples/oakville-drawing": ("oakville", "oakville"),
+    "/api/examples/bronte": ("bronte", "bronte"),
 }
 EXAMPLE_TERRAIN = {terrain_dir for terrain_dir, _ in EXAMPLES.values()}
 ASSETS = {
@@ -45,6 +52,9 @@ ASSETS = {
     "/assets/editor.css": ("editor.css", "text/css; charset=utf-8"),
     "/assets/editor.js": ("editor.js", "text/javascript; charset=utf-8"),
     "/assets/workspace-map.js": ("workspace-map.js", "text/javascript; charset=utf-8"),
+    "/assets/location-panel.js": ("location-panel.js", "text/javascript; charset=utf-8"),
+    "/assets/live-model.js": ("live-model.js", "text/javascript; charset=utf-8"),
+    "/assets/drainage-panel.js": ("drainage-panel.js", "text/javascript; charset=utf-8"),
 }
 OUTPUT_TYPES = {
     "explorer.html": "text/html; charset=utf-8",
@@ -68,11 +78,14 @@ SHARED_ROUTE = re.compile(r"/runs/assets/([^/]+)")
 PLOTLY_ASSET = re.compile(r"plotly-[0-9]+\.[0-9]+\.[0-9]+(?:[-.][a-zA-Z0-9.-]+)?\.min\.js")
 
 
-def _summary(run_id: str, report: dict) -> dict:
+def _summary(run_id: str | None, report: dict) -> dict:
     return {
         "id": run_id,
         "roadCells": report["road_cells"],
         "skippedRoads": len(report.get("roads_outside_terrain", ())),
+        "skippedImportFeatures": len(report.get("roads_without_usable_centreline", ())),
+        "roadFitProblem": report.get("road_fit_problem"),
+        "fitScope": report.get("fit_scope"),
         "waterCells": report.get("water_cells", 0),
         "blockingCells": report.get("blocking_cells", 0),
         "junctions": len(report["junctions"]),
@@ -83,7 +96,7 @@ def _summary(run_id: str, report: dict) -> dict:
     }
 
 
-def run_scenario(output: Path, payload: object, resolve: TerrainResolver | None = None) -> dict:
+def _scenario_inputs(work: Path, payload: object) -> tuple[Path, Path, Config, dict]:
     if not isinstance(payload, dict):
         raise ValueError("Expected the terrain, roads, and housing inputs.")
     vector_crs = payload.get("vectorCrs") or None
@@ -95,41 +108,108 @@ def run_scenario(output: Path, payload: object, resolve: TerrainResolver | None 
     profiles = payload.get("roadProfiles", {})
     if not isinstance(profiles, dict) or any(not isinstance(mode, str) for mode in profiles.values()):
         raise ValueError("Expected a profile mode for each selected road.")
+    roads, houses = (work / name for name in ("roads.geojson", "houses.geojson"))
+    empty_layer = '{"type":"FeatureCollection","features":[]}'
+    write_vector(roads, payload.get("roads") or empty_layer, "roads")
+    write_vector(houses, payload.get("houses") or empty_layer, "housing")
+    area_paths, area_plans = {}, {}
+    for cell in AREA_TYPES:
+        name = cell.name.lower()
+        if payload.get(name):
+            area_paths[cell] = work / f"{name}.geojson"
+            write_vector(area_paths[cell], payload[name], name)
+            area_plans[cell] = LocalPlan.parse(payload.get(f"{name}Plan"))
+    return roads, houses, config, {
+        "vector_crs": vector_crs, "road_plan": road_plan, "house_plan": house_plan, "road_profiles": profiles,
+        "max_cells": MAX_MODEL_CELLS, "allow_houses_without_terrain": True, "allow_roads_outside_terrain": True,
+        "area_paths": area_paths, "area_plans": area_plans, "workspace_roads": True,
+    }
+
+
+def _fit_scope(payload, extent):
+    if extent is None:
+        return None
+    return "selected area" if payload.get("fitRegion") is not None else "loaded elevation map"
+
+
+def preview_scenario(payload: object, resolve: TerrainResolver) -> dict:
+    from .live_results import comparison
+
+    with TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        roads, houses, config, options = _scenario_inputs(work, payload)
+        terrain = payload.get("terrain")
+        with terrain_input(terrain, resolve) as dem:
+            fit, extent = working_dem(dem, work / "working-terrain.tif", terrain.get("location"), roads, options,
+                                      study=selected_region({"region": payload.get("fitRegion")}))
+            model = model_files(fit, roads, houses, config, road_extent=extent,
+                                allow_existing_surface=extent is not None, **options)
+        model.result.report["fit_scope"] = _fit_scope(payload, extent)
+        return {**comparison(model), "summary": _summary(None, model.result.report)}
+
+
+@lru_cache(maxsize=12)
+def _terrain_context(site: OntarioSite) -> dict:
+    with TemporaryDirectory() as scratch:
+        path = Path(scratch) / "surroundings.tif"
+        source = download_terrain(site, path)
+        return {"terrain": preview_terrain(path), "source": source}
+
+
+def run_drainage(output: Path, payload: object, resolve: TerrainResolver) -> dict:
+    destination = output / "drainage"
+    destination.mkdir(exist_ok=True)
+    identifier = uuid4().hex
+    with TemporaryDirectory(dir=destination) as scratch:
+        work = Path(scratch)
+        roads, houses, config, options = _scenario_inputs(work, payload)
+        terrain = payload.get("terrain")
+        drainage = payload.get("drainage")
+        study = selected_region(drainage)
+        with terrain_input(terrain, resolve) as dem:
+            fit, extent = working_dem(dem, work / "working-terrain.tif", terrain.get("location"), roads, options,
+                                      study=study, max_cells=MAX_DRAINAGE_CELLS if study is not None else None)
+            model = model_files(fit, roads, houses, config, road_extent=extent, allow_existing_surface=True, **options)
+        report, display, data = design_drainage(model, drainage, terrain.get("location"), work)
+        archive = work / "drainage.zip"
+        export_design(archive, *data, report)
+        archive.replace(destination / f"{identifier}.zip")
+    return {"report": report, "display": display, "download": f"/drainage/{identifier}/storm-drainage.zip"}
+
+
+def run_scenario(output: Path, payload: object, resolve: TerrainResolver | None = None) -> dict:
     run_id = uuid4().hex
     with TemporaryDirectory(dir=output, prefix=".working-") as scratch:
         work = Path(scratch)
-        dem, roads, houses = (work / name for name in ("dem.tif", "roads.geojson", "houses.geojson"))
-        empty_layer = '{"type":"FeatureCollection","features":[]}'
-        write_vector(roads, payload.get("roads") or empty_layer, "roads")
-        write_vector(houses, payload.get("houses") or empty_layer, "housing")
-        area_paths, area_plans = {}, {}
-        for cell in AREA_TYPES:
-            name = cell.name.lower()
-            if payload.get(name):
-                area_paths[cell] = work / f"{name}.geojson"
-                write_vector(area_paths[cell], payload[name], name)
-                area_plans[cell] = LocalPlan.parse(payload.get(f"{name}Plan"))
+        roads, houses, config, options = _scenario_inputs(work, payload)
+        dem = work / "dem.tif"
         terrain_payload = payload.get("terrain")
         write_dem(dem, terrain_payload, resolve)
+        location = terrain_payload.get("location")
+        location = location if isinstance(location, dict) else None
+        fit, extent = working_dem(dem, work / "working-terrain.tif", location, roads, options,
+                                  study=selected_region({"region": payload.get("fitRegion")}))
+        if fit != dem:
+            fit.replace(dem)
+            (work / "ontario-elevation.tif").unlink()
         raw_json = terrain_payload.get("json")
         if "file" not in terrain_payload and isinstance(raw_json, str) and raw_json.strip():
             (work / "terrain-input.json").write_text(raw_json, encoding="utf-8")
         result = run_files(
-            dem, roads, houses, work, config, vector_crs=vector_crs,
+            dem, roads, houses, work, config,
             map_label="Original elevation and layout for this run", editor_url=f"/?run={run_id}",
-            road_plan=road_plan, house_plan=house_plan, road_profiles=profiles, max_cells=MAX_MODEL_CELLS,
-            asset_dir=output / "assets", allow_houses_without_terrain=True,
-            allow_roads_outside_terrain=True,
-            area_paths=area_paths, area_plans=area_plans,
+            asset_dir=output / "assets", terrain_source=location, road_extent=extent, fit_scope=_fit_scope(payload, extent),
+            allow_existing_surface=extent is not None, **options,
         )
         (work / "editor.json").write_text(json.dumps({
-            "vectorCrs": vector_crs,
+            "vectorCrs": options["vector_crs"],
             "config": asdict(config),
-            "roadPlan": asdict(road_plan) if road_plan else None,
-            "housePlan": asdict(house_plan) if house_plan else None,
-            "roadProfiles": profiles,
+            "roadPlan": asdict(options["road_plan"]) if options["road_plan"] else None,
+            "housePlan": asdict(options["house_plan"]) if options["house_plan"] else None,
+            "roadProfiles": options["road_profiles"],
             "terrainName": str(terrain_payload.get("name") or "Saved terrain")[:255],
-            **{f"{cell.name.lower()}Plan": asdict(plan) for cell, plan in area_plans.items() if plan is not None},
+            "terrainLocation": location,
+            **{f"{cell.name.lower()}Plan": asdict(plan) for cell, plan in options["area_plans"].items() if plan is not None},
         }), encoding="utf-8")
         work.rename(output / run_id)
     return _summary(run_id, result.report)
@@ -144,7 +224,10 @@ def _editable_inputs(
     return {
         "terrain": (
             original.read_text(encoding="utf-8") if original and original.is_file()
-            else {"file": reference, "name": name}
+            else {
+                "file": reference, "name": name,
+                **({"location": saved["terrainLocation"]} if saved.get("terrainLocation") else {}),
+            }
         ),
         "roads": roads.read_text(encoding="utf-8-sig"),
         "houses": houses.read_text(encoding="utf-8-sig"),
@@ -182,12 +265,17 @@ def oakville_drawing(inputs: dict) -> dict:
 
 class EditorServer(ThreadingHTTPServer):
     def __init__(self, port: int, output: Path, example_root: Path) -> None:
+        web = files("storming").joinpath("web")
+        # Keep frontend assets matched to the Python code loaded by this process.
+        self.web_assets = {route: (media_type, web.joinpath(name).read_bytes())
+                           for route, (name, media_type) in ASSETS.items()}
         self.uploads = TemporaryDirectory(dir=output, prefix=".terrain-", ignore_cleanup_errors=True)
         super().__init__(("127.0.0.1", port), EditorHandler)
         self.output = output
         self.example_root = example_root
         self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
         self.run_lock = Lock()
+        self.drainage_lock = Lock()
 
     def server_close(self) -> None:
         super().server_close()
@@ -255,10 +343,28 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         route = self.path.partition("?")[0]
         try:
-            if route in ASSETS:
-                name, media_type = ASSETS[route]
-                asset = files("storming").joinpath("web", name)
-                self._send(200, media_type, asset.read_bytes())
+            if route in self.server.web_assets:
+                media_type, content = self.server.web_assets[route]
+                self._send(200, media_type, content)
+                return
+            if route == "/assets/plotly.js":
+                self._send(200, "text/javascript; charset=utf-8", _plotly_bundle())
+                return
+            if route == "/api/defaults":
+                self._json(200, {"config": asdict(Config()), "drainage": asdict(DrainageConfig.routing_defaults())})
+                return
+            if match := DRAINAGE_ROUTE.fullmatch(route):
+                self._send_file(self.server.output / "drainage" / f"{match[1]}.zip", "application/zip")
+                return
+            if route == "/api/examples/oakville-terrain":
+                lidar = SOURCES[0]
+                self._json(200, {
+                    "terrain": {"file": {"example": "oakville"}, "name": "Oakville sample terrain", "location": {
+                        "name": "Oakville sample terrain",
+                        "source": {"name": lidar.name, "url": lidar.catalogue, "coverage": 1},
+                    }},
+                    "config": asdict(Config()),
+                })
                 return
             if route in EXAMPLES:
                 data = self.server.example_root
@@ -269,6 +375,12 @@ class EditorHandler(BaseHTTPRequestHandler):
                 )
                 if route == "/api/examples/oakville-drawing":
                     inputs = oakville_drawing(inputs)
+                if terrain_dir == "bronte":
+                    lidar = SOURCES[0]
+                    name = "Bronte Village, Oakville"
+                    inputs["terrain"].update(name=name, location={
+                        "name": name, "source": {"name": lidar.name, "url": lidar.catalogue, "coverage": 1},
+                    })
                 self._json(200, inputs)
                 return
             if match := STORED_ROUTE.fullmatch(route):
@@ -306,7 +418,10 @@ class EditorHandler(BaseHTTPRequestHandler):
         if not self._trusted_host():
             return
         upload = self.path == "/api/terrain-upload"
-        if not upload and self.path not in {"/api/run", "/api/preview-terrain", "/api/preview-layer"}:
+        if not upload and self.path not in {
+            "/api/run", "/api/preview-model", "/api/preview-terrain", "/api/preview-layer",
+            "/api/places", "/api/location-terrain", "/api/terrain-context", "/api/drainage",
+        }:
             self._json(404, {"error": "Unknown editor action."})
             return
         if self.headers.get("Origin") != f"http://{self.headers['Host']}":
@@ -333,6 +448,21 @@ class EditorHandler(BaseHTTPRequestHandler):
                 if self.path == "/api/run":
                     with self.server.run_lock:
                         result = run_scenario(self.server.output, payload, self.server.resolve_terrain)
+                elif self.path == "/api/preview-model":
+                    with self.server.run_lock:
+                        result = preview_scenario(payload, self.server.resolve_terrain)
+                elif self.path == "/api/places":
+                    result = {"places": find_places(payload.get("query") if isinstance(payload, dict) else None)}
+                elif self.path == "/api/location-terrain":
+                    result = self._location_terrain(payload)
+                elif self.path == "/api/terrain-context":
+                    if not isinstance(payload, dict):
+                        raise ValueError("Choose an Ontario map extent.")
+                    site = OntarioSite.extent(payload.get("crs"), payload.get("bounds"), 280)
+                    result = _terrain_context(site)
+                elif self.path == "/api/drainage":
+                    with self.server.drainage_lock:
+                        result = run_drainage(self.server.output, payload, self.server.resolve_terrain)
                 elif self.path == "/api/preview-terrain":
                     result = self._preview_terrain(payload)
                 else:
@@ -349,6 +479,21 @@ class EditorHandler(BaseHTTPRequestHandler):
             self._json(500, {"error": "Could not save the terrain or run. Check the available disk space."})
             return
         self._json(201 if upload or self.path == "/api/run" else 200, result)
+
+    def _location_terrain(self, payload: object) -> dict:
+        site = OntarioSite.from_request(payload)
+        token = uuid4().hex
+        path = self.server.terrain_path(token)
+        try:
+            source = download_terrain(site, path)
+            preview = preview_terrain(path)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return {
+            "file": {"upload": token}, "preview": preview,
+            "location": {"name": site.name, "source": source},
+        }
 
     def _upload_terrain(self, remaining: int) -> dict:
         token = uuid4().hex
@@ -388,6 +533,13 @@ class EditorHandler(BaseHTTPRequestHandler):
             resized.unlink(missing_ok=True)
             raise
         return {"file": {"upload": token}, "preview": preview}
+
+
+@lru_cache(maxsize=1)
+def _plotly_bundle() -> bytes:
+    from plotly.offline import get_plotlyjs
+
+    return get_plotlyjs().encode("utf-8")
 
 
 def main(argv: list[str] | None = None) -> None:

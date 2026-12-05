@@ -1,4 +1,7 @@
 import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.js";
+import {connectLocationSearch} from "./location-panel.js";
+import {LiveModel} from "./live-model.js";
+import {DrainagePanel, ElevationContext} from "./drainage-panel.js";
 
 (() => {
   const form = document.querySelector("#scenario");
@@ -6,6 +9,10 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
   const vectorCrs = document.querySelector("#vector-crs");
   const terrainInput = document.querySelector("#terrain-file");
   const terrainName = document.querySelector("#terrain-name");
+  const terrainDimensions = document.querySelector("#terrain-dimensions");
+  const terrainSource = document.querySelector("#terrain-source");
+  const mapEmpty = document.querySelector("#map-empty");
+  const recenter = document.querySelector("#load-map-centre");
   const terrainLimit = document.querySelector("#terrain-limit");
   const status = document.querySelector("#status");
   const resultPanel = document.querySelector("#result");
@@ -48,9 +55,19 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     busy: () => busy,
     hint: text => { hint.textContent = text; },
     move: moveLayer,
+    editRoad,
     draw: addFeature,
     draftChanged: updateUndoButton,
+    viewport: () => elevation.schedule(),
+    region: bounds => drainage.select(bounds),
+    destination: ring => drainage.chooseDestination(ring),
+    escape: () => setTool("pan"),
+    drawDrainage: (ctx, scale) => drainage.draw(ctx, scale),
   });
+  const elevation = new ElevationContext(map, request);
+  const drainage = new DrainagePanel(map, request, scenarioPayload, setTool, scheduleRoadFit);
+  const live = new LiveModel(map, request, scenarioPayload);
+  connectLocationSearch(request, loadOntarioSite);
 
   for (const [layer, key] of Object.entries(planKeys)) {
     const panel = planTemplate.content.firstElementChild.cloneNode(true);
@@ -74,7 +91,13 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
   function setBusy(value) {
     busy = value;
     for (const input of form.elements) input.disabled = value;
+    if (!site) {
+      for (const button of form.querySelectorAll("[data-tool]")) button.disabled = true;
+    }
     updateUndoButton();
+    updateSaveButton();
+    drainage.locked = value;
+    drainage.update();
     form.setAttribute("aria-busy", String(value));
   }
 
@@ -82,6 +105,26 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     const hasPoint = map.draft.length > 0;
     undoButton.disabled = busy || (!hasPoint && !undo.length);
     undoButton.textContent = hasPoint ? "Undo point" : "Undo";
+  }
+
+  function hasDesign() {
+    return ["roads", "water", "blocking"].some(key => layers[key]?.bounds);
+  }
+
+  function updateSaveButton() {
+    runButton.disabled = busy || !site || !hasDesign();
+  }
+
+  function scheduleFit() {
+    updateSaveButton();
+    drainage.hasRoad = Boolean(layers.roads?.bounds);
+    drainage.invalidate();
+    drainage.update();
+    scheduleRoadFit();
+  }
+
+  function scheduleRoadFit() {
+    live.schedule(Boolean(site), Boolean(site && hasDesign()));
   }
 
   async function request(url, options) {
@@ -97,6 +140,18 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     terrainName.textContent = file?.name ?? "";
     terrainName.hidden = !file || file.name === "Example terrain";
     terrain.placeholder = file ? "Paste terrain JSON to replace the loaded map." : "";
+    recenter.hidden = !file?.location;
+    terrainSource.replaceChildren();
+    terrainSource.hidden = !file?.location?.source;
+    if (file?.location?.source) {
+      const {name, url, coverage} = file.location.source;
+      const attribution = document.createElement("a");
+      attribution.textContent = name;
+      if (typeof url === "string" && url.startsWith("https://data.ontario.ca/")) attribution.href = url;
+      attribution.target = "_blank";
+      attribution.rel = "noopener";
+      terrainSource.append(attribution, ` · ${Math.round(coverage * 100)}% elevation coverage`);
+    }
   }
 
   const featureId = (feature, index) => String(feature.id ?? feature.properties?.id ?? index + 1);
@@ -115,7 +170,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
       setExampleFeatures(key, isExample && field.value ? new Set(JSON.parse(field.value).features.map(featureId)) : undefined);
     }
     terrainReplaced = false;
-    vectorCrs.value = input.vectorCrs;
+    vectorCrs.value = input.vectorCrs ?? "";
     for (const field of configInputs) {
       field.value = input.config[field.dataset.config] * Number(field.dataset.factor || 1);
     }
@@ -210,13 +265,16 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
   }
 
   function showSite(preview) {
+    live.clear();
     site = preview;
+    mapEmpty.hidden = true;
+    terrainDimensions.hidden = false;
     const {gridCols: cols, gridRows: rows, cellSize, crs, maxModelCells} = preview;
     const width = cols * cellSize[0], height = rows * cellSize[1];
     const spacing = Math.abs(cellSize[0] - cellSize[1]) < 0.000001
       ? formatMetres(cellSize[0]) : cellSize.map(formatMetres).join(" × ");
-    document.querySelector("#terrain-dimensions").textContent =
-      `${formatMetres(width)} × ${formatMetres(height)} m · ${spacing} m cells · ${cols.toLocaleString()} × ${rows.toLocaleString()} pixels`;
+    terrainDimensions.textContent =
+      `${formatMetres(width)} × ${formatMetres(height)} m · ${spacing} m grid`;
     document.querySelector("#projection").textContent = crs;
     sizeFields.width.value = Number(width.toPrecision(10));
     sizeFields.height.value = Number(height.toPrecision(10));
@@ -232,7 +290,10 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
       siteType.closest("details").open = true;
     }
     showSizePreview();
-    map.setTerrain(preview);
+    const online = Boolean(terrainFile?.location?.source);
+    elevation.reset(online ? crs : null);
+    map.setTerrain(preview, online);
+    drainage.reset();
   }
 
   function terrainInputValue() {
@@ -253,7 +314,8 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     const noun = layerNouns[key];
     document.querySelector(`#${key}-count`).textContent = `${count} ${noun}${count === 1 ? "" : "s"}`;
     if (key === "roads") {
-      const outside = view?.features.filter(feature => outsideBounds(layerBounds({features: [feature]}), site?.bounds)).length ?? 0;
+      const outside = map.online ? 0 :
+        view?.features.filter(feature => outsideBounds(layerBounds({features: [feature]}), site?.bounds)).length ?? 0;
       roadCoverageNote.hidden = !outside;
       roadCoverageNote.textContent = outside === 1
         ? "One road is outside this terrain."
@@ -274,7 +336,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
       const [cx, cy] = centreOf(extent);
       const {x, y} = layer.placement;
       const placedBounds = [cx + x - width / 2, cy + y - height / 2, cx + x + width / 2, cy + y + height / 2];
-      if (outsideBounds(placedBounds, terrainBox)) text += " · Outside the site";
+      if (!map.online && outsideBounds(placedBounds, terrainBox)) text += " · Outside elevation coverage";
     }
     document.querySelector("#layer-size").textContent = text;
   }
@@ -312,6 +374,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
       renderLayer(key);
     }
     updateUndoButton();
+    scheduleFit();
   }
 
   function removeExampleLayers(remember = false) {
@@ -339,6 +402,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     layerFields[key].value = formatMap(JSON.stringify(document));
     fillPlan(planPanels[planKeys[key]], null);
     if (key === "roads") refreshProfiles();
+    scheduleFit();
   }
 
   function ensureVisible(key) {
@@ -357,6 +421,20 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     placement.y += y;
     renderLayer(key);
     commitLayer(key);
+  }
+
+  function editRoad(id, vertex, point) {
+    const document = currentLayer("roads");
+    const features = document.features.map(feature => {
+      if (feature.id !== id) return feature;
+      const coordinates = feature.geometry.coordinates.slice();
+      coordinates[vertex] = point;
+      return {...feature, geometry: {...feature.geometry, coordinates}};
+    });
+    rememberLayer("roads");
+    changeLayer("roads", {...document, features});
+    commitLayer("roads");
+    hint.textContent = "Road updated. Drag another corner or choose a different road.";
   }
 
   function addFeature(key, geometry) {
@@ -391,19 +469,28 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     for (const button of form.querySelectorAll("[data-tool]")) {
       button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
     }
-    document.querySelector("#draw-controls").hidden = ["pan", "move"].includes(tool);
+    document.querySelector("#draw-controls").hidden = ["pan", "move", "edit-road", "region"].includes(tool);
     document.querySelector("#road-width-field").hidden = tool !== "road";
     document.querySelector("#finish-road").hidden = tool !== "road";
     document.querySelector("#draw-shape-field").hidden = !map.drawingArea;
-    finishShape.hidden = !map.drawingArea || map.areaShape !== "polygon";
+    finishShape.hidden = !map.drawingPolygon;
+    finishShape.textContent = tool === "destination" ? "Finish receiving area" : "Finish shape";
     if (tool === "move") {
       ensureVisible(placementLayer.value);
       hint.textContent = `Drag on the map to move ${layerLabels[placementLayer.value].toLowerCase()}.`;
     } else if (tool === "pan") {
       hint.textContent = "Drag to pan. Distances are shown in metres.";
+    } else if (tool === "edit-road") {
+      ensureVisible("roads");
+      hint.textContent = "Click a road line, then drag one of its corners.";
     } else {
       map.showDrawingHint();
     }
+    if (tool === "region" || tool === "destination") {
+      map.canvas.scrollIntoView({block: "center"});
+      map.canvas.focus({preventScroll: true});
+    }
+    drainage.update();
   }
 
   function showSizePreview() {
@@ -419,6 +506,8 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
         ? `Use a larger cell size or a smaller site to stay within ${limit.toLocaleString()} cells.`
         : flat
         ? "Creates an even elevation."
+        : terrainFile?.location
+        ? "Loads fresh elevation around the current site centre."
         : "Keeps the same centre. Outside the source map, elevations stay empty."}`
       : "Enter a positive width, height, and cell size.";
   }
@@ -445,6 +534,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
 
   async function loadLayers() {
     const results = await Promise.allSettled(Object.keys(layerFields).map(loadLayer));
+    scheduleFit();
     return results.filter(result => result.status === "rejected").map(result => result.reason.message).join(" ");
   }
 
@@ -462,6 +552,31 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     return problem;
   }
 
+  async function loadOntarioSite(payload) {
+    setBusy(true);
+    try {
+      const {file, preview, location} = await request("/api/location-terrain", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
+      });
+      terrain.value = "";
+      siteType.value = "resize";
+      setTerrainFile({file, name: location.name, location});
+      await refreshMap(preview, true);
+      undo.length = 0;
+      resultPanel.hidden = true;
+      setTool("pan");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function loadAround(centre) {
+    return loadOntarioSite({
+      name: terrainFile.location.name, crs: site.crs, viewCentre: centre,
+      width: numeric(sizeFields.width), height: numeric(sizeFields.height), cell: numeric(sizeFields.cell),
+    });
+  }
+
   function showResult(result) {
     const metric = (count, noun) => `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
     document.querySelector("#summary").textContent = [
@@ -474,10 +589,14 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     ].join(" · ");
     const roadNote = document.querySelector("#result-road-note");
     const skippedRoads = result.skippedRoads ?? 0;
-    roadNote.hidden = !skippedRoads;
-    roadNote.textContent = skippedRoads === 1
-      ? "One road was outside this terrain and was left out of this run."
-      : `${skippedRoads.toLocaleString()} roads were outside this terrain and were left out of this run.`;
+    const roadNotes = [
+      result.fitScope ? `Run limited to the ${result.fitScope}.` : "",
+      skippedRoads ? `${metric(skippedRoads, "road")} outside the terrain were left out.` : "",
+      result.skippedImportFeatures ? `${metric(result.skippedImportFeatures, "imported feature")} without a usable road centreline were left out.` : "",
+      result.roadFitProblem ? `This run uses existing elevations. ${result.roadFitProblem}` : "",
+    ].filter(Boolean);
+    roadNote.hidden = !roadNotes.length;
+    roadNote.textContent = roadNotes.join(" ");
     const housingNote = document.querySelector("#result-housing-note");
     const skipped = result.skippedHouses ?? 0;
     housingNote.hidden = !skipped;
@@ -505,18 +624,23 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     resultPanel.hidden = false;
   }
 
-  async function loadInputs(runId = null) {
+  async function loadInputs(runId = null, example = null) {
     setBusy(true);
-    setStatus(runId ? "Loading the saved run…" : "Loading the example…");
+    setStatus(runId ? "Loading the saved run…" : example ? "Loading the example…" : "");
     try {
       if (runId) {
         const saved = await request(`/api/runs/${encodeURIComponent(runId)}`);
         fillInputs(saved.inputs);
         showResult(saved.result);
-      } else {
-        fillInputs(await request(`/api/examples/${exampleChoice.value}`), true);
-        history.replaceState(null, "", `/?example=${exampleChoice.value}`);
+      } else if (example) {
+        fillInputs(await request(`/api/examples/${example}`), true);
+        history.replaceState(null, "", `/?example=${example}`);
         resultPanel.hidden = true;
+      } else {
+        fillInputs(await request("/api/defaults"));
+        siteType.value = "flat";
+        showSizePreview();
+        return;
       }
       await refreshMap();
     } catch (error) {
@@ -560,6 +684,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
         terrain.value = "";
         preview = imported.preview;
       }
+      siteType.value = "resize";
       await refreshMap(preview, true);
       undo.length = 0;
       setTool("pan");
@@ -601,6 +726,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
         map.selected = key;
         ensureVisible(key);
         await loadLayer(key);
+        scheduleFit();
         setStatus(`Imported ${file.name}. If the layer is outside the site, choose Fit layer to site.`);
       } catch (error) {
         setStatus(`${error.message} Use Fit layer to site if the file uses local drawing coordinates.`, "error");
@@ -624,7 +750,7 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
   finishShape.addEventListener("click", () => map.finishShape());
   shapeInput.addEventListener("change", () => {
     map.setAreaShape(shapeInput.value);
-    finishShape.hidden = map.areaShape !== "polygon";
+    finishShape.hidden = !map.drawingPolygon;
   });
   document.querySelector("#cancel-drawing").addEventListener("click", () => setTool("pan"));
   undoButton.addEventListener("click", undoEdit);
@@ -738,6 +864,10 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     setBusy(true);
     try {
       const mode = siteType.value;
+      if (mode === "resize" && terrainFile?.location) {
+        await loadAround(site.centre);
+        return;
+      }
       const dimensions = {mode, width: numeric(sizeFields.width), height: numeric(sizeFields.height), cell: numeric(sizeFields.cell)};
       if (mode === "flat") {
         dimensions.elevation = numeric(sizeFields.elevation);
@@ -777,7 +907,36 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
     finally { setBusy(false); }
   });
 
-  exampleButton.addEventListener("click", () => loadInputs());
+  recenter.addEventListener("click", async () => {
+    try { await loadAround([map.camera.x, map.camera.y]); }
+    catch (error) { setStatus(error.message, "error"); }
+  });
+  exampleButton.addEventListener("click", () => loadInputs(null, exampleChoice.value));
+  document.querySelector("#sample-terrain").addEventListener("click", () => {
+    exampleChoice.value = "oakville-terrain";
+    loadInputs(null, "oakville-terrain");
+  });
+  for (const field of configInputs) field.addEventListener("input", scheduleFit);
+  profiles.addEventListener("change", scheduleFit);
+
+  function scenarioPayload() {
+    if (!site) throw new Error("Load an elevation map first.");
+    if (stale) throw new Error("Choose Update map to apply the pasted data or alignment settings.");
+    if (site.gridCols * site.gridRows > site.maxModelCells) {
+      throw new Error("Apply the suggested cell size in Site dimensions before fitting roads.");
+    }
+    const config = Object.fromEntries(configInputs.map(field => [
+      field.dataset.config, numeric(field) / Number(field.dataset.factor || 1),
+    ]));
+    const roadProfiles = Object.fromEntries([...profiles.querySelectorAll("select")]
+      .filter(field => field.value && field.value !== field.dataset.base)
+      .map(field => [field.dataset.road, field.value]));
+    const vectors = Object.fromEntries(Object.entries(layerFields).map(([key, field]) => [key, field.value]));
+    const plans = Object.fromEntries(Object.entries(planPanels).map(([key, panel]) => [key, readPlan(panel)]));
+    return {terrain: terrainInputValue(), ...vectors, ...plans, vectorCrs: vectorCrs.value.trim(), config, roadProfiles,
+      fitRegion: drainage.region ?? null};
+  }
+
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (map.draft.length) {
@@ -785,50 +944,34 @@ import {WorkspaceMap, centreOf, layerBounds, placeLayer} from "./workspace-map.j
       return;
     }
     setBusy(true);
-    runButton.textContent = "Running…";
-    setStatus("Fitting the road elevations and building the maps…");
+    runButton.textContent = "Saving…";
+    setStatus("Saving the model and maps…");
     try {
       if (stale) {
         const error = await refreshMap();
         if (error) throw new Error(error);
       }
-      if (!site) throw new Error("Import or create terrain before running.");
-      if (!["roads", "water", "blocking"].some(key => layers[key]?.bounds)) {
+      if (!hasDesign()) {
         throw new Error("Draw or import a road, water area, or blocking area to run the model.");
       }
-      if (site.gridCols * site.gridRows > site.maxModelCells) {
-        throw new Error("Apply the suggested cell size in Site dimensions before running.");
-      }
-      const elevation = terrainInputValue();
-      const config = Object.fromEntries(configInputs.map(field => [
-        field.dataset.config, numeric(field) / Number(field.dataset.factor || 1),
-      ]));
-      const roadProfiles = Object.fromEntries([...profiles.querySelectorAll("select")]
-        .filter(field => field.value && field.value !== field.dataset.base)
-        .map(field => [field.dataset.road, field.value]));
-      const vectors = Object.fromEntries(Object.entries(layerFields).map(([key, field]) => [key, field.value]));
-      const plans = Object.fromEntries(Object.entries(planPanels).map(([key, panel]) => [key, readPlan(panel)]));
       const result = await request("/api/run", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          terrain: elevation, ...vectors, ...plans, vectorCrs: vectorCrs.value.trim(), config, roadProfiles,
-        }),
+        body: JSON.stringify(scenarioPayload()),
       });
       history.replaceState(null, "", `/?run=${result.id}`);
       showResult(result);
-      setStatus("Run complete. Your inputs are still in the editor.");
+      setStatus(result.fitScope ? `Saved the ${result.fitScope}. All imported roads are still on the map.` : "Run complete. Your inputs are still in the editor.");
     } catch (error) {
       setStatus(error.message, "error");
     } finally {
-      runButton.textContent = "Run model";
+      runButton.textContent = "Save run";
       setBusy(false);
     }
   });
 
   const parameters = new URLSearchParams(location.search);
-  if ([...exampleChoice.options].some(option => option.value === parameters.get("example"))) {
-    exampleChoice.value = parameters.get("example");
-  }
-  loadInputs(parameters.get("run"));
+  const example = [...exampleChoice.options].find(option => option.value === parameters.get("example"))?.value;
+  if (example) exampleChoice.value = example;
+  loadInputs(parameters.get("run"), example);
 })();

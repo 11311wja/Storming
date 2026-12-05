@@ -11,12 +11,16 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Storming</div>
-    <button class="primary-button" type="submit" id="run" form="scenario">Run model</button>
+    <div class="header-actions">
+      <a class="secondary-button drainage-link" href="#storm-drainage">Drainage</a>
+      <button class="secondary-button" type="button" id="show-fit" form="scenario" aria-controls="live-comparison" hidden>Compare fit</button>
+      <button class="primary-button" type="submit" id="run" form="scenario" disabled>Save run</button>
+    </div>
   </header>
   <main class="workspace editor">
     <div class="intro">
       <h1>Terrain workspace</h1>
-      <p>Import terrain, then draw or import your map layers.</p>
+      <p>Find an Ontario site, draw a route, and compare the existing and fitted elevations.</p>
     </div>
 
     <form id="scenario" novalidate>
@@ -39,18 +43,17 @@
       <div class="site-workspace">
         <aside class="site-setup" aria-label="Site setup">
           <section>
-            <h2>Terrain</h2>
-            <div class="example-picker">
-              <select id="example-choice" aria-label="Example terrain">
-                <option value="oakville">Oakville, Ontario</option>
-                <option value="oakville-drawing">Oakville · 10 m per drawing unit</option>
-                <option value="boulder">Boulder, Colorado</option>
-              </select>
-              <button class="secondary-button" type="button" id="example">Load example</button>
+            <h2>Site location</h2>
+            <label for="location-query" class="site-note">Ontario address, place, or coordinates</label>
+            <div class="location-search">
+              <input type="search" id="location-query" placeholder="e.g. Oakville, Ontario" maxlength="200" autocomplete="off">
+              <button class="primary-button" type="button" id="location-search">Search</button>
             </div>
-            <label class="file-picker terrain-import">Import terrain<input id="terrain-file" type="file" accept=".tif,.tiff,.json,application/json,image/tiff" aria-label="Import terrain"></label>
+            <p id="location-status" class="site-note" role="status" hidden></p>
+            <ul id="location-matches" class="location-matches" aria-label="Ontario search results" hidden></ul>
             <p id="terrain-name" class="site-note" hidden></p>
-            <p id="terrain-dimensions" class="site-note">Load an example, import a GeoTIFF, or create a flat site.</p>
+            <p id="terrain-dimensions" class="site-note" hidden></p>
+            <p id="terrain-source" class="site-note" hidden></p>
             <p id="terrain-limit" class="site-note" hidden>Apply the suggested cell size below to run this terrain.</p>
             <details class="site-dimensions">
               <summary>Site dimensions</summary>
@@ -64,6 +67,21 @@
               </div>
               <p class="site-note" id="size-preview"></p>
               <button class="secondary-button" id="apply-size" type="button">Apply dimensions</button>
+              <button class="text-button" id="load-map-centre" type="button" hidden>Load terrain around map centre</button>
+            </details>
+            <details class="site-dimensions">
+              <summary>Terrain files and examples</summary>
+              <label class="file-picker terrain-import">Import terrain<input id="terrain-file" type="file" accept=".tif,.tiff,.json,application/json,image/tiff" aria-label="Import terrain"></label>
+              <div class="example-picker">
+                <select id="example-choice" aria-label="Example terrain">
+                  <option value="oakville-terrain">Oakville terrain only</option>
+                  <option value="oakville">Oakville map example</option>
+                  <option value="oakville-drawing">Oakville drawing units example</option>
+                  <option value="bronte">Bronte Village roads and buildings</option>
+                  <option value="boulder">Boulder map example</option>
+                </select>
+                <button class="secondary-button" type="button" id="example">Load</button>
+              </div>
             </details>
           </section>
           <section>
@@ -132,12 +150,18 @@
             <div class="modes" role="group" aria-label="Map tools">
               <button type="button" data-tool="pan" aria-pressed="true">Pan</button>
               <button type="button" data-tool="road" aria-pressed="false">Draw road</button>
+              <button type="button" data-tool="edit-road" aria-pressed="false">Edit road</button>
               <button type="button" data-tool="house" aria-pressed="false">Draw house</button>
               <button type="button" data-tool="water" aria-pressed="false">Draw water</button>
               <button type="button" data-tool="blocking" aria-pressed="false">Draw blocking</button>
               <button type="button" data-tool="move" aria-pressed="false">Move layer</button>
             </div>
             <button class="text-button" id="undo-map" type="button" disabled>Undo</button>
+          </div>
+          <div class="drainage-actions drainage-tools" role="group" aria-label="Storm drainage map tools">
+            <button class="primary-button" type="button" data-tool="region" aria-pressed="false" disabled>Select drainage area</button>
+            <button class="secondary-button" type="button" data-tool="destination" aria-pressed="false" disabled>Draw receiving area</button>
+            <a class="text-button" href="#pipe-routing-costs">Pipe routing costs</a>
           </div>
           <div class="draw-toolbar" id="draw-controls" hidden>
             <label id="road-width-field">Road width (m) <input id="draw-width" type="number" min="0.1" value="7" step="any"></label>
@@ -148,6 +172,13 @@
           </div>
           <div class="map-viewport site-viewport">
             <canvas id="site-map" tabindex="0" aria-label="Site map" aria-describedby="map-hint" aria-keyshortcuts="Enter Escape Backspace"></canvas>
+            <div id="map-empty" class="map-empty">
+              <div>
+                <h2>Load an elevation map</h2>
+                <p>Search for your Ontario site or start with a sample.</p>
+                <button class="secondary-button" id="sample-terrain" type="button">Try Oakville terrain</button>
+              </div>
+            </div>
             <div class="compass" aria-label="North"><span aria-hidden="true">N</span></div>
             <div class="map-actions" role="group" aria-label="Map navigation">
               <button id="site-zoom-in" type="button" aria-label="Zoom in">+</button>
@@ -155,8 +186,95 @@
               <button id="site-fit" type="button" aria-label="Fit terrain in view">⌗</button>
             </div>
             <div id="site-scale" class="scale" aria-hidden="true" hidden></div>
+            <div id="drainage-map-note" class="drainage-map-note" role="status" hidden>
+              <span id="drainage-map-message"></span>
+            </div>
           </div>
-          <div class="map-status"><span id="map-hint" role="status">Drag to pan. Distances are shown in metres.</span><span id="projection"></span></div>
+          <div class="map-status"><span id="map-hint" role="status">Drag to pan. Distances are shown in metres.</span><span id="elevation-context" role="status" hidden></span><span id="projection"></span></div>
+          <div id="drainage-map-key" class="drainage-map-key" aria-label="Drainage map legend" hidden>
+            <span><i class="region-key"></i> Drainage area</span>
+            <span id="destination-key" hidden><i class="destination-key"></i> Receiving area</span>
+            <span id="drain-key" hidden><i class="inlet-key"></i> Road drain</span>
+            <span id="pipe-key" hidden><i class="pipe-key"></i> Pipe · arrows show flow</span>
+            <span id="outlet-key" hidden><i class="outlet-key"></i><span id="outlet-label">Pipe outlet</span></span>
+            <span id="unserved-key" hidden><i class="unserved-key"></i> Road section without a connected drain</span>
+          </div>
+          <section class="live-model" aria-labelledby="live-model-title" id="live-model" hidden>
+            <div class="live-model-heading">
+              <h2 id="live-model-title">Road fit</h2>
+              <p id="live-status" class="site-note" role="status"></p>
+            </div>
+            <dl id="live-metrics" class="live-metrics" hidden>
+              <div><dt>Maximum grade</dt><dd id="live-grade"></dd></div>
+              <div><dt>Deepest cut</dt><dd id="live-cut"></dd></div>
+              <div><dt>Highest fill</dt><dd id="live-fill"></dd></div>
+              <div><dt>Flagged road edges</dt><dd id="live-edges"></dd></div>
+            </dl>
+            <div id="live-legend" class="live-legend" hidden>
+              <label><input id="show-road-changes" type="checkbox" checked> Show cut and fill on map</label>
+              <span><i class="cut-dot"></i> Cut</span><span><i class="fill-dot"></i> Fill</span>
+            </div>
+            <details id="live-comparison" hidden>
+              <summary>3D comparison and elevation profiles</summary>
+              <div id="live-figure" aria-label="Existing terrain, fitted terrain, and road elevation profiles"></div>
+            </details>
+          </section>
+          <section class="live-model drainage-panel" id="storm-drainage" aria-labelledby="drainage-title">
+            <div class="live-model-heading">
+              <h2 id="drainage-title">Storm drainage</h2>
+              <p class="site-note" id="drainage-instructions">Draw a road to get started.</p>
+            </div>
+            <fieldset id="pipe-routing-costs" class="drainage-routing-costs">
+              <legend>Pipe routing costs</legend>
+              <p class="site-note">Additional cost per metre, on top of the pipe and excavation.</p>
+              <div id="drainage-cost-fields" class="drainage-fields"></div>
+            </fieldset>
+            <div class="drainage-actions">
+              <button class="text-button" type="button" id="clear-drainage-area" hidden>Clear drainage area</button>
+              <button class="text-button" type="button" id="clear-drainage" hidden>Clear receiving area</button>
+              <button class="secondary-button" id="design-drainage" type="button" hidden>Recalculate route</button>
+              <a id="download-drainage" class="secondary-button" download="storm-drainage.zip" hidden>Download results</a>
+            </div>
+            <p id="drainage-status" class="site-note"></p>
+            <details id="drainage-settings">
+              <summary>Advanced settings</summary>
+              <p class="site-note">Leave these blank to estimate the pipe depth and discharge for a route preview.</p>
+              <div class="drainage-fields">
+                <label>Fixed pipe-bottom elevation at outlets (m)
+                  <input id="destination-invert" type="number" step="any" placeholder="Estimated">
+                </label>
+                <label>Allowed discharge per outlet (L/s)
+                  <input id="destination-capacity" type="number" step="any" min="0" placeholder="Estimated">
+                </label>
+              </div>
+              <div id="drainage-fields" class="drainage-fields"></div>
+            </details>
+            <div id="drainage-results" hidden>
+              <details class="drainage-result-details" id="drainage-elevations" hidden>
+                <summary>Pipe elevations and slopes</summary>
+                <div id="drainage-grade-table"></div>
+              </details>
+              <details class="drainage-result-details">
+                <summary>Runoff, map layers and costs</summary>
+                <fieldset class="drainage-layers">
+                  <legend>Map layers</legend>
+                  <label><input type="checkbox" data-drain-layer="accumulation"> Surface runoff</label>
+                  <label><input type="checkbox" data-drain-layer="arrows"> Flow arrows</label>
+                  <label><input type="checkbox" data-drain-layer="catchments"> Catchments</label>
+                  <label><input type="checkbox" data-drain-layer="ponding"> Depressions</label>
+                  <label><input type="checkbox" data-drain-layer="pipes" checked> Underground pipes</label>
+                  <label><input type="checkbox" data-drain-layer="nodes" checked> Road drains and junctions</label>
+                  <label><input type="checkbox" data-drain-layer="unserved" checked> Sections without drains</label>
+                </fieldset>
+                <p class="site-note" id="drainage-flow-summary"></p>
+                <div id="drainage-costs"></div>
+              </details>
+              <details id="drainage-3d">
+                <summary>3D pipes and surface</summary>
+                <div id="drainage-figure" aria-label="Graded surface and buried storm pipes"></div>
+              </details>
+            </div>
+          </section>
         </section>
       </div>
 

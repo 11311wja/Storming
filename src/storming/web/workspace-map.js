@@ -91,6 +91,14 @@ function pathLine(path, positions, close = false) {
   if (close) path.closePath();
 }
 
+function pointOnSegment(point, start, end) {
+  const dx = end[0] - start[0], dy = end[1] - start[1];
+  const length = dx ** 2 + dy ** 2;
+  if (!length) return start;
+  const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length));
+  return [start[0] + t * dx, start[1] + t * dy];
+}
+
 function drawingPaths(document) {
   return (document?.features ?? []).map(feature => {
     const {type, coordinates} = feature.geometry;
@@ -105,14 +113,14 @@ function drawingPaths(document) {
   });
 }
 
-function makeTerrainLayer(terrain) {
-  const {cols, rows, elevations, elevationRange, transform} = terrain;
+function makeTerrainLayer(terrain, range = terrain.elevationRange) {
+  const {cols, rows, elevations, transform} = terrain;
   const raster = document.createElement("canvas");
   raster.width = cols;
   raster.height = rows;
   const context = raster.getContext("2d");
   const image = context.createImageData(cols, rows);
-  const [low, high] = elevationRange ?? [0, 0];
+  const [low, high] = range ?? [0, 0];
   const at = (col, row) => elevations[row * cols + col] ?? NaN;
   const palette = [[117, 173, 165], [176, 208, 184], [223, 234, 198]];
   for (let i = 0; i < cols * rows; i++) {
@@ -131,8 +139,6 @@ function makeTerrainLayer(terrain) {
 
   const [a, b, c, d, e, f] = transform;
   const world = (col, row) => [a * col + b * row + c, d * col + e * row + f];
-  const outline = new Path2D();
-  pathLine(outline, [world(0, 0), world(cols, 0), world(cols, rows), world(0, rows)], true);
 
   const contours = new Path2D();
   const step = Math.max(1, Math.ceil(Math.max(cols, rows) / 380));
@@ -143,7 +149,8 @@ function makeTerrainLayer(terrain) {
         const points = [[col, row], [col + step, row], [col + step, row + step], [col, row + step]];
         const z = points.map(([x, y]) => at(x, y));
         if (!z.every(Number.isFinite)) continue;
-        for (let level = Math.floor(Math.min(...z) / interval + 1) * interval; level <= Math.max(...z); level += interval) {
+        for (let level = Math.ceil(Math.max(low, Math.min(...z) + 1e-8) / interval) * interval;
+          level <= Math.min(high, Math.max(...z)); level += interval) {
           const hits = [];
           for (let i = 0; i < 4; i++) {
             const j = (i + 1) % 4;
@@ -161,7 +168,7 @@ function makeTerrainLayer(terrain) {
       }
     }
   }
-  return {raster, outline, contours};
+  return {raster, contours};
 }
 
 export class WorkspaceMap {
@@ -176,6 +183,7 @@ export class WorkspaceMap {
     this.areaShape = "polygon";
     this.selected = "roads";
     this.draft = [];
+    this.context = [];
     this.queued = false;
     new ResizeObserver(() => this.resize()).observe(canvas);
     canvas.addEventListener("pointerdown", event => this.pointerDown(event));
@@ -197,13 +205,71 @@ export class WorkspaceMap {
     this.pixelRatio = Math.min(2, window.devicePixelRatio || 1);
     this.canvas.width = Math.round(this.width * this.pixelRatio);
     this.canvas.height = Math.round(this.height * this.pixelRatio);
+    if (this.fitScale) {
+      this.requestDraw();
+      this.events.viewport();
+    } else {
+      this.fit();
+    }
+  }
+
+  setTerrain(terrain, online = false) {
+    this.terrain = terrain;
+    this.online = online;
+    this.canvas.parentElement.classList.toggle("continuous-elevation", online);
+    const [low, high] = terrain.elevationRange ?? [0, 0];
+    this.terrainRange = online ? [low - 9, high + 12] : terrain.elevationRange;
+    this.background = makeTerrainLayer(terrain, this.terrainRange);
+    this.context = [];
     this.fit();
   }
 
-  setTerrain(terrain) {
-    this.terrain = terrain;
-    this.background = makeTerrainLayer(terrain);
-    this.fit();
+  setContext(key, terrain, coverage) {
+    this.context = this.context.filter(tile => tile.key !== key);
+    const {bounds, transform} = terrain;
+    this.context.push({key, terrain, coverage, bounds, transform, ...makeTerrainLayer(terrain, this.terrainRange)});
+    if (this.context.length > 6) this.context.shift();
+    this.requestDraw();
+  }
+
+  viewBounds() {
+    const [left, top] = this.world([0, 0]);
+    const [right, bottom] = this.world([this.width, this.height]);
+    return [left, bottom, right, top];
+  }
+
+  elevationAt([x, y]) {
+    for (const terrain of [this.terrain, ...this.context.slice().reverse().map(tile => tile.terrain)]) {
+      const [a, b, c, d, e, f] = terrain.transform;
+      const det = a * e - b * d;
+      const col = Math.floor((e * (x - c) - b * (y - f)) / det);
+      const row = Math.floor((a * (y - f) - d * (x - c)) / det);
+      if (col >= 0 && row >= 0 && col < terrain.cols && row < terrain.rows) {
+        const elevation = terrain.elevations[row * terrain.cols + col];
+        if (Number.isFinite(elevation)) return elevation;
+      }
+    }
+    return null;
+  }
+
+  setChanges(changes) {
+    this.roadChanges = null;
+    if (changes?.indices.length) {
+      const raster = document.createElement("canvas");
+      raster.width = changes.cols;
+      raster.height = changes.rows;
+      const context = raster.getContext("2d");
+      const image = context.createImageData(raster.width, raster.height);
+      const spread = changes.values.reduce((max, value) => Math.max(max, Math.abs(value)), 0.05);
+      changes.indices.forEach((index, i) => {
+        const value = changes.values[i];
+        const color = value < 0 ? [180, 83, 48] : [37, 99, 162];
+        image.data.set([...color, 140 + 100 * Math.sqrt(Math.abs(value) / spread)], index * 4);
+      });
+      context.putImageData(image, 0, 0);
+      this.roadChanges = {raster, transform: changes.transform};
+    }
+    this.requestDraw();
   }
 
   setLayer(key, document) {
@@ -211,6 +277,8 @@ export class WorkspaceMap {
     layer.paths = drawingPaths(document);
     if (key === "roads") {
       layer.segments = [];
+      layer.lines = (document?.features ?? []).filter(feature => feature.geometry.type === "LineString");
+      if (!this.selectedLine()) this.selectedRoad = null;
       for (const feature of document?.features ?? []) {
         const {type, coordinates} = feature.geometry;
         const lines = type === "LineString" ? [coordinates] : type === "MultiLineString" ? coordinates : [];
@@ -230,12 +298,16 @@ export class WorkspaceMap {
   setTool(tool) {
     if (this.tool !== tool) this.cancelDrawing();
     this.tool = tool;
-    this.canvas.dataset.cursor = tool === "pan" ? "grab" : tool === "move" ? "move" : "crosshair";
+    this.canvas.dataset.cursor = {pan: "grab", move: "move", "edit-road": "edit"}[tool] ?? "crosshair";
     this.requestDraw();
   }
 
   get drawingArea() {
     return Object.hasOwn(areaTools, this.tool);
+  }
+
+  get drawingPolygon() {
+    return this.tool === "destination" || (this.drawingArea && this.areaShape === "polygon");
   }
 
   setAreaShape(shape) {
@@ -246,7 +318,12 @@ export class WorkspaceMap {
 
   showDrawingHint() {
     const count = this.draft.length;
-    if (this.tool === "road") {
+    if (this.tool === "region") {
+      this.events.hint(count ? "Click the opposite corner of the drainage box." : "Drag a box around the road section and destination.");
+    } else if (this.tool === "destination") {
+      this.events.hint(count >= 3 ? "Add a corner or choose Finish receiving area." :
+        "Click at least three corners for the receiving area.");
+    } else if (this.tool === "road") {
       this.events.hint(count >= 2 ? "Add another point or choose Finish road." : "Click along the road to add points.");
     } else if (this.drawingArea && this.areaShape === "rectangle") {
       this.events.hint(count ? "Click the opposite corner." : "Click two opposite corners of the rectangle.");
@@ -264,6 +341,7 @@ export class WorkspaceMap {
     this.fitScale = Math.min((this.width - 28) / (right - left), (this.height - 28) / (top - bottom));
     this.camera = {x, y, scale: this.fitScale};
     this.requestDraw();
+    this.events.viewport();
   }
 
   eventPoint(event) {
@@ -285,6 +363,7 @@ export class WorkspaceMap {
       scale,
     };
     this.requestDraw();
+    this.events.viewport();
   }
 
   contains([x, y]) {
@@ -300,11 +379,7 @@ export class WorkspaceMap {
     let closest = point;
     let distance = threshold;
     for (const [start, end] of this.layers.roads.segments) {
-      const dx = end[0] - start[0], dy = end[1] - start[1];
-      const length = dx ** 2 + dy ** 2;
-      if (length === 0) continue;
-      const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length));
-      const hit = [start[0] + t * dx, start[1] + t * dy];
+      const hit = pointOnSegment(point, start, end);
       const offset = Math.hypot(point[0] - hit[0], point[1] - hit[1]);
       if (offset < distance) {
         closest = hit;
@@ -314,9 +389,45 @@ export class WorkspaceMap {
     return closest;
   }
 
+  selectedLine() {
+    return this.layers.roads.lines?.find(feature => feature.id === this.selectedRoad);
+  }
+
+  chooseRoad(point) {
+    let closest = null;
+    let limit = 12 / this.camera.scale;
+    for (const road of this.layers.roads.lines ?? []) {
+      const vertices = road.geometry.coordinates;
+      for (let i = 1; i < vertices.length; i++) {
+        const [x, y] = pointOnSegment(point, vertices[i - 1], vertices[i]);
+        const distance = Math.hypot(x - point[0], y - point[1]);
+        if (distance < limit) {
+          limit = distance;
+          closest = road;
+        }
+      }
+    }
+    this.selectedRoad = closest?.id ?? null;
+    this.events.hint(closest ? `Drag a corner of ${closest.id} to refit the road.` : "Click a road line to select it.");
+  }
+
+  vertexAt(point) {
+    let index = -1;
+    let limit = 12 / this.camera.scale;
+    this.selectedLine()?.geometry.coordinates.forEach(([x, y], i) => {
+      const distance = Math.hypot(x - point[0], y - point[1]);
+      if (distance < limit) {
+        limit = distance;
+        index = i;
+      }
+    });
+    return index;
+  }
+
   pointerDown(event) {
     if (!this.terrain || !event.isPrimary || event.button !== 0 || this.events.busy()) return;
     this.gesture = {start: this.eventPoint(event), camera: {...this.camera}, delta: [0, 0]};
+    if (this.tool === "edit-road") this.gesture.vertex = this.vertexAt(this.world(this.gesture.start));
     this.canvas.setPointerCapture(event.pointerId);
     if (this.tool === "pan" || this.tool === "move") this.canvas.dataset.cursor = "grabbing";
   }
@@ -330,7 +441,11 @@ export class WorkspaceMap {
         (this.gesture.start[1] - point[1]) / this.camera.scale,
       ];
       this.gesture.delta = delta;
-      if (this.tool === "pan") {
+      if ((this.tool === "road" || this.drawingArea || this.tool === "destination") &&
+          Math.hypot(...delta) * this.camera.scale >= 5) {
+        this.gesture.panning = true;
+      }
+      if (this.tool === "pan" || this.gesture.panning) {
         this.camera.x = this.gesture.camera.x - delta[0];
         this.camera.y = this.gesture.camera.y - delta[1];
       }
@@ -344,22 +459,47 @@ export class WorkspaceMap {
     if (!this.gesture || !event.isPrimary) return;
     const gesture = this.gesture;
     this.gesture = null;
-    this.canvas.dataset.cursor = this.tool === "pan" ? "grab" : this.tool === "move" ? "move" : "crosshair";
+    this.canvas.dataset.cursor = {pan: "grab", move: "move", "edit-road": "edit"}[this.tool] ?? "crosshair";
     const point = this.world(this.eventPoint(event));
     if (this.tool === "move" && gesture.delta.some(value => value !== 0)) {
       this.events.move(this.selected, gesture.delta);
     }
-    if (this.tool === "road" || this.drawingArea) this.addPoint(point);
+    if (this.tool === "edit-road") {
+      if (gesture.vertex < 0) this.chooseRoad(point);
+      else if (!this.online && !this.contains(point)) this.events.hint("Keep the road corner on the elevation map.");
+      else if (gesture.delta.some(value => value !== 0)) this.events.editRoad(this.selectedRoad, gesture.vertex, point);
+    }
+    if ((this.tool === "road" || this.drawingArea || this.tool === "destination") && !gesture.panning) this.addPoint(point);
+    if (this.tool === "pan" || gesture.panning) this.events.viewport();
+    if (this.tool === "region") {
+      const end = this.eventPoint(event);
+      const dragging = Math.hypot(end[0] - gesture.start[0], end[1] - gesture.start[1]) > 5;
+      const start = this.draft[0] ?? (dragging ? this.world(gesture.start) : null);
+      if (start) {
+        this.events.region([
+          Math.min(start[0], point[0]), Math.min(start[1], point[1]),
+          Math.max(start[0], point[0]), Math.max(start[1], point[1]),
+        ]);
+      } else {
+        this.draft = [point];
+        this.events.draftChanged();
+        this.showDrawingHint();
+      }
+    }
     this.requestDraw();
   }
 
   addPoint(point) {
     if (this.tool === "road") point = this.snap(point);
-    if (!this.contains(point)) {
-      this.events.hint("Choose a point inside the terrain boundary.");
+    if (!this.online && !this.contains(point)) {
+      this.events.hint("Choose a point on the elevation map.");
       return;
     }
-    if (this.tool === "road" || this.areaShape === "polygon") {
+    if (this.tool === "road" || this.drawingPolygon) {
+      if (this.tool === "destination" && this.draft.length >= 500) {
+        this.events.hint("The receiving area can have up to 500 corners.");
+        return;
+      }
       const last = this.draft.at(-1);
       if (!last || Math.hypot(point[0] - last[0], point[1] - last[1]) >= 0.1) this.draft.push(point);
       this.events.draftChanged();
@@ -370,8 +510,8 @@ export class WorkspaceMap {
       this.showDrawingHint();
     } else {
       const ring = this.rectangle(this.draft[0], point);
-      if (!ring.every(corner => this.contains(corner))) {
-        this.events.hint("Keep the entire area inside the terrain.");
+      if (!this.online && !ring.every(corner => this.contains(corner))) {
+        this.events.hint("Keep the entire area on the elevation map.");
         return;
       }
       if (Math.abs(ring[0][0] - ring[2][0]) < 0.2 || Math.abs(ring[0][1] - ring[2][1]) < 0.2) {
@@ -398,7 +538,7 @@ export class WorkspaceMap {
   }
 
   finishShape() {
-    if (!this.drawingArea || this.areaShape !== "polygon") return false;
+    if (!this.drawingPolygon) return false;
     if (this.draft.length < 3) {
       this.events.hint("A shape needs at least three corners.");
       return false;
@@ -415,7 +555,15 @@ export class WorkspaceMap {
       this.events.hint("The corners must enclose an area. Use Undo point and choose a different corner.");
       return false;
     }
-    return this.saveArea([...this.draft, this.draft[0]]);
+    const ring = [...this.draft, this.draft[0]];
+    if (this.tool === "destination") {
+      if (Math.abs(doubleArea) < 2) {
+        this.events.hint("Draw a receiving area of at least 1 m².");
+        return false;
+      }
+      return this.events.destination(ring);
+    }
+    return this.saveArea(ring);
   }
 
   saveArea(ring) {
@@ -447,11 +595,12 @@ export class WorkspaceMap {
     if (key === "+" || key === "=") this.zoom(1.25);
     else if (key === "-") this.zoom(0.8);
     else if (key === "Enter" && this.tool === "road") this.finishRoad();
-    else if (key === "Enter" && this.drawingArea && this.areaShape === "polygon") this.finishShape();
+    else if (key === "Enter" && this.drawingPolygon) this.finishShape();
     else if (key === "Backspace" && this.draft.length) this.undoPoint();
     else if (key === "Escape") {
       this.cancelDrawing();
-      this.showDrawingHint();
+      if (this.tool === "destination" || this.tool === "region") this.events.escape();
+      else this.showDrawingHint();
     }
     else if (key.startsWith("Arrow")) {
       const amount = 35 / this.camera.scale;
@@ -460,6 +609,7 @@ export class WorkspaceMap {
       if (key === "ArrowUp") this.camera.y += amount;
       if (key === "ArrowDown") this.camera.y -= amount;
       this.requestDraw();
+      this.events.viewport();
     } else return;
     event.preventDefault();
   }
@@ -482,6 +632,16 @@ export class WorkspaceMap {
     ctx.translate(this.width / 2, this.height / 2);
     ctx.scale(scale, -scale);
     ctx.translate(-x, -y);
+    for (const tile of this.context) {
+      const [a, b, c, d, e, f] = tile.transform;
+      ctx.save();
+      ctx.transform(a, d, b, e, c, f);
+      ctx.drawImage(tile.raster, 0, 0);
+      ctx.restore();
+      ctx.strokeStyle = "#527c7758";
+      ctx.lineWidth = 0.65 / scale;
+      ctx.stroke(tile.contours);
+    }
     const [a, b, c, d, e, f] = this.terrain.transform;
     ctx.save();
     ctx.transform(a, d, b, e, c, f);
@@ -490,10 +650,6 @@ export class WorkspaceMap {
     ctx.strokeStyle = "#527c7770";
     ctx.lineWidth = 0.75 / scale;
     ctx.stroke(this.background.contours);
-    ctx.strokeStyle = "#426572";
-    ctx.lineWidth = 1.3 / scale;
-    ctx.stroke(this.background.outline);
-
     ctx.lineJoin = "round";
     for (const [key, style] of Object.entries(layerStyles)) {
       const layer = this.layers[key];
@@ -517,15 +673,58 @@ export class WorkspaceMap {
       }
       ctx.restore();
     }
+    if (this.roadChanges && this.layers.roads.visible && !(this.tool === "edit-road" && this.gesture?.vertex >= 0)) {
+      const [a, b, c, d, e, f] = this.roadChanges.transform;
+      ctx.save();
+      ctx.transform(a, d, b, e, c, f);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(this.roadChanges.raster, 0, 0);
+      ctx.restore();
+    }
+    this.drawRoadEdit(ctx, scale);
     this.drawDraft(ctx, scale);
+    this.events.drawDrainage(ctx, scale);
     ctx.restore();
     this.drawScale(scale);
   }
 
+  drawRoadEdit(ctx, scale) {
+    const road = this.tool === "edit-road" && this.selectedLine();
+    if (!road) return;
+    const points = road.geometry.coordinates.slice();
+    if (this.gesture?.vertex >= 0 && this.cursor) points[this.gesture.vertex] = this.cursor;
+    const line = new Path2D();
+    pathLine(line, points);
+    ctx.strokeStyle = "#195c9f";
+    ctx.lineWidth = 2 / scale;
+    ctx.stroke(line);
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(point[0], point[1], 5.5 / scale, 0, 2 * Math.PI);
+      ctx.fillStyle = "#fff";
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
   drawDraft(ctx, scale) {
+    if (this.tool === "region") {
+      const start = this.draft[0] ?? (this.gesture && this.world(this.gesture.start));
+      if (start && this.cursor) {
+        const box = new Path2D();
+        pathLine(box, this.rectangle(start, this.cursor), true);
+        ctx.fillStyle = "#19656b29";
+        ctx.strokeStyle = "#154d56";
+        ctx.lineWidth = 2 / scale;
+        ctx.fill(box);
+        ctx.stroke(box);
+      }
+      return;
+    }
     const areaLayer = areaTools[this.tool];
-    if (!this.draft.length && (!this.cursor || (this.tool !== "road" && !areaLayer))) return;
-    const color = layerStyles[areaLayer]?.stroke ?? "#144f89";
+    const receiving = this.tool === "destination";
+    if (!this.draft.length && (!this.cursor || (this.tool !== "road" && !areaLayer && !receiving))) return;
+    const color = receiving ? "#a34b14" : layerStyles[areaLayer]?.stroke ?? "#144f89";
     ctx.strokeStyle = color;
     ctx.fillStyle = `${color}40`;
     ctx.lineWidth = 2 / scale;
@@ -534,7 +733,7 @@ export class WorkspaceMap {
     const outline = rectangle ? this.rectangle(...points) : points;
     const edge = new Path2D();
     pathLine(edge, outline);
-    if (areaLayer && outline.length >= 3) {
+    if ((areaLayer || receiving) && outline.length >= 3) {
       ctx.fill(edge, "evenodd");
       if (!rectangle) {
         const closure = new Path2D();

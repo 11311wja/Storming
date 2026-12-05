@@ -9,6 +9,7 @@ import re
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 from urllib.request import url2pathname
 
@@ -23,13 +24,14 @@ from shapely.geometry import LineString, Point, box, mapping
 from shapely.geometry.base import BaseGeometry
 
 from storming.config import Config
-from storming.editor import EditorServer, oakville_drawing, run_scenario
+from storming.editor import EditorServer, oakville_drawing, preview_scenario, run_scenario
 from storming.editor_inputs import encode_terrain, terrain_as_json
 from storming.editor_preview import layer_preview, preview_terrain, resize_terrain
 from storming.export import load_map, save_map
 from storming.file_pipeline import run_files
 from storming.housing import House, load_houses
 from storming.main import main
+from storming.ontario import OntarioSite, SOURCES, download_terrain, find_places
 from storming.pipeline import generate
 from storming.rasterization import CellType
 from storming.road_geometry import Road, find_junctions, load_roads
@@ -65,6 +67,62 @@ def write_geojson(path: Path, features: list[tuple[str, BaseGeometry, dict]], cr
 
 
 class DemonstrationTests(unittest.TestCase):
+    def test_location_coordinates_produce_a_bounded_metric_export(self) -> None:
+        [place] = find_places("43.4029, -79.6429")
+        site = OntarioSite.from_request({**place, "width": 600, "height": 400, "cell": 2})
+        self.assertEqual(site.crs, 26917)
+        params = site.export_parameters(SOURCES[0])
+        self.assertEqual(params["size"], "300,200")
+        west, south, east, north = map(float, params["bbox"].split(","))
+        self.assertAlmostEqual(east - west, 600)
+        self.assertAlmostEqual(north - south, 400)
+
+    def test_ontario_terrain_falls_back_when_lidar_returns_untagged_nodata(self) -> None:
+        [place] = find_places("55.985, -87.632")
+        site = OntarioSite.from_request({**place, "width": 60, "height": 60})
+
+        def tile(url: str, params: dict, limit: int) -> bytes:
+            width, height = map(int, params["size"].split(","))
+            left, bottom, right, top = map(float, params["bbox"].split(","))
+            lidar = SOURCES[0].service in url
+            values = np.full((height, width), np.finfo("float32").max if lidar else 102, dtype="float32")
+            if not lidar:
+                values[0, 0] = np.finfo("float32").max
+            with rasterio.MemoryFile() as memory:
+                with memory.open(
+                    driver="GTiff", width=width, height=height, count=1, dtype="float32", crs=f"EPSG:{site.crs}",
+                    transform=from_origin(left, top, (right - left) / width, (top - bottom) / height),
+                ) as dataset:
+                    dataset.write(values, 1)
+                return memory.read()
+
+        with tempfile.TemporaryDirectory() as scratch, patch("storming.ontario._fetch", side_effect=tile):
+            dem = Path(scratch) / "terrain.tif"
+            source = download_terrain(site, dem)
+            self.assertEqual(source["name"], SOURCES[1].name)
+            self.assertEqual(source["coverage"], 0.75)
+            terrain = Terrain.load(dem)
+            self.assertFalse(terrain.valid[0, 0])
+            self.assertTrue(np.isnan(terrain.elevation[0, 0]))
+            np.testing.assert_array_equal(terrain.elevation[terrain.valid], 102)
+
+    def test_live_fit_returns_the_original_and_fitted_views_without_saving_a_run(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            roads = Path(scratch) / "roads.geojson"
+            write_geojson(roads, [("Sketch", LineString([(7, 25), (29, 25), (51, 38)]), {"width": 8})], "EPSG:32613")
+            terrain = flat_terrain()
+            result = preview_scenario({
+                "terrain": {"json": encode_terrain(terrain)}, "roads": roads.read_text(encoding="utf-8"),
+            }, lambda _: self.fail("Pasted terrain should require no file lookup."))
+            self.assertGreater(result["summary"]["roadCells"], 0)
+            self.assertIsNone(result["summary"]["id"])
+            self.assertGreater(result["metrics"]["maxCut"], 0)
+            self.assertTrue(result["overlay"]["indices"])
+            names = [trace["name"] for trace in result["figure"]["data"]]
+            self.assertIn("Sketch · terrain", names)
+            self.assertIn("Sketch · optimized", names)
+            self.assertEqual(list(Path(scratch).iterdir()), [roads])
+
     def test_workspace_creates_exact_custom_extent_and_resizes_about_its_centre(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             flat_path, resized_path = (Path(tmp) / name for name in ("flat.tif", "resized.tif"))

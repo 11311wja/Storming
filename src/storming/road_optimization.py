@@ -9,7 +9,7 @@ from scipy import sparse
 
 from .config import Config
 from .housing import Driveway
-from .road_geometry import Junction, Road, station_geometry
+from .road_geometry import Junction, Road, RoadLayoutError, station_geometry
 from .road_surface import Surface
 from .terrain import Terrain
 
@@ -84,7 +84,7 @@ def fit_profiles(
             anchors[road_index].append(station)
     total_length = sum(road.line.length for road in roads)
     if total_length / config.station_spacing + 2 * (len(roads) + len(junctions)) > 100_000:
-        raise ValueError("The model would exceed 100,000 profile stations; increase station spacing or check the map scale")
+        raise RoadLayoutError("The model would exceed 100,000 profile stations; increase station spacing or check the map scale")
     stations, samples = [], []
     for road, anchors_on_road in zip(roads, anchors):
         station = station_geometry(road, config.station_spacing, anchors_on_road)
@@ -93,7 +93,7 @@ def fit_profiles(
         if not np.isfinite(sample).all():
             first = np.flatnonzero(~np.isfinite(sample))[0]
             where = "its starting point" if first == 0 else f"{station[first]:.1f} m from its start"
-            raise ValueError(
+            raise RoadLayoutError(
                 f"Road {road.id!r} has no terrain elevation at {where}. "
                 "Move the road onto covered terrain or use an elevation map that covers the whole road."
             )

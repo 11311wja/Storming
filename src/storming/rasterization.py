@@ -61,8 +61,9 @@ def rasterize(
         new = classification[rows, cols] == CellType.UNCLASSIFIED
         rows, cols = rows[new], cols[new]
         if len(rows):
-            x, y = terrain.grid.xy(rows, cols)
-            elevation[rows, cols] = surface_elevation(surface, profiles, i, x, y)
+            if profiles:
+                x, y = terrain.grid.xy(rows, cols)
+                elevation[rows, cols] = surface_elevation(surface, profiles, i, x, y)
             classification[rows, cols] = CellType.ROAD
     return RasterizedTerrain(elevation, classification, sampled)
 

@@ -10,6 +10,7 @@ from rasterio.crs import CRS
 from shapely import STRtree, get_parts, line_merge, remove_repeated_points, shortest_line, union_all
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import substring
 
 from .vector_inputs import geometry_from_json, read_features
 from .spatial import LocalPlan
@@ -17,6 +18,14 @@ from .spatial import LocalPlan
 
 POSITION_TOLERANCE = 1e-7  # metres
 PROFILE_MODES = {"default", "smoother", "straight"}
+
+
+class RoadLayoutError(ValueError):
+    """Roads cannot be graded together with the current inputs."""
+
+
+class RoadAxisError(ValueError):
+    """A footprint has no unambiguous centreline."""
 
 
 @dataclass(frozen=True)
@@ -55,17 +64,18 @@ def _polygon_axis(polygon: BaseGeometry, spacing: float, road_id: str) -> LineSt
         section = LineString([centre - half_span * across, centre + half_span * across])
         segment = polygon.intersection(section)
         if segment.geom_type != "LineString" or segment.is_empty:
-            raise ValueError(message)
+            raise RoadAxisError(message)
         midpoints.append(segment.interpolate(0.5, normalized=True))
     axis = LineString(midpoints).simplify(POSITION_TOLERANCE)
     if not polygon.covers(axis):
-        raise ValueError(message)
+        raise RoadAxisError(message)
     return axis
 
 
 def load_roads(
     path: Path, crs: CRS, spacing: float, unlabelled_crs: str | None = None,
     *, plan: LocalPlan | None = None, profiles: dict[str, str] | None = None, allow_empty: bool = False,
+    extent: BaseGeometry | None = None, omitted: list[str] | None = None,
 ) -> list[Road]:
     roads = []
     ids = set()
@@ -73,6 +83,13 @@ def load_roads(
     unused = set(overrides)
     for road_id, geom, props in read_features(path, crs, unlabelled_crs, plan=plan):
         unused.discard(road_id)
+        width = props.get("width")
+        reach = width / 2 if type(width) in (float, int) and isfinite(width) and width > 0 else 0
+        if extent is not None and geom.distance(extent) > (reach if "LineString" in geom.geom_type else 0):
+            continue
+        if omitted is not None and props.get("highway") in ("platform", "elevator"):
+            omitted.append(f"{road_id}: {props['highway']}")
+            continue
         mode = overrides.get(road_id, props.get("profile", "default"))
         if not isinstance(mode, str) or mode not in PROFILE_MODES:
             raise ValueError(f"Road {road_id!r}: profile must be default, smoother, or straight")
@@ -99,12 +116,30 @@ def load_roads(
                         raise ValueError(f"Road {road_id!r}: split polygons to supply a centreline per part")
                     line = geometry_from_json(props["centerline"], f"Road {part_id!r} centreline")
                 else:
-                    line = _polygon_axis(footprint, spacing, part_id)
+                    try:
+                        line = _polygon_axis(footprint, spacing, part_id)
+                    except RoadAxisError as error:
+                        if omitted is None:
+                            raise
+                        omitted.append(str(error))
+                        continue
                 if line.geom_type != "LineString" or not footprint.covers(line):
                     raise ValueError(f"Road {part_id!r}: centreline must be a line inside its footprint")
                 line = remove_repeated_points(line)
                 width = footprint.area / line.length
+            if omitted is not None and line.is_ring and part.geom_type == "LineString":
+                halves = [substring(line, 0, line.length / 2), substring(line, line.length / 2, line.length)]
+                for half_index, half in enumerate(halves, 1):
+                    half_id = f"{part_id}/loop-{half_index}"
+                    if half_id in ids:
+                        raise ValueError(f"Duplicate road ID {half_id!r} after splitting a loop")
+                    ids.add(half_id)
+                    roads.append(Road(half_id, half, half.buffer(width / 2, cap_style="flat", join_style="round"), float(width), mode))
+                continue
             if line.length <= POSITION_TOLERANCE or not line.is_simple or line.is_ring:
+                if omitted is not None:
+                    omitted.append(f"{part_id}: centreline crosses itself or has no usable length")
+                    continue
                 raise ValueError(f"Road {part_id!r}: use an open, simple centreline of nonzero length")
             if footprint.is_empty or footprint.area == 0:
                 raise ValueError(f"Road {part_id!r}: footprint is too narrow to represent in the input CRS")
@@ -127,7 +162,7 @@ def find_junctions(roads: list[Road]) -> list[Junction]:
         crossing = a.line.intersection(b.line)
         name = f"Roads {a.id!r} and {b.id!r}"
         if crossing.length > 0:
-            raise ValueError(f"{name}: centrelines share a segment; split or deduplicate the roads")
+            raise RoadLayoutError(f"{name}: centrelines share a segment; split or deduplicate the roads")
         if crossing.is_empty:
             connector = shortest_line(a.line, b.line)
             p, q = map(Point, connector.coords)
@@ -137,7 +172,7 @@ def find_junctions(roads: list[Road]) -> list[Junction]:
             if min(a_end, b_end) <= POSITION_TOLERANCE and continuous:
                 hits = [(p, q)]
             elif core.area > 0:
-                raise ValueError(f"{name}: overlapping corridors lack an identifiable at-grade junction")
+                raise RoadLayoutError(f"{name}: overlapping corridors lack an identifiable at-grade junction")
             else:
                 continue
         else:

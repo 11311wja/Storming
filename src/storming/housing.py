@@ -9,7 +9,7 @@ from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
-from .road_geometry import Road
+from .road_geometry import Road, RoadLayoutError
 from .spatial import LocalPlan
 from .terrain import Terrain
 from .vector_inputs import read_features
@@ -70,7 +70,7 @@ def connect_houses(houses: list[House], roads: list[Road], max_distance: float) 
     for index, house in enumerate(houses):
         for i in road_tree.query(house.footprint, predicate="intersects"):
             if house.footprint.intersection(corridors[i]).area > 0:
-                raise ValueError(f"Road {roads[i].id!r} overlaps housing footprint {house.id!r}")
+                raise RoadLayoutError(f"Road {roads[i].id!r} overlaps housing footprint {house.id!r}")
         candidates = road_tree.query(house.footprint, predicate="dwithin", distance=max_distance)
         nearby = sorted(candidates, key=lambda i: (house.footprint.distance(corridors[i]), roads[i].id))
         for i in nearby:
