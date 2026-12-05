@@ -1,4 +1,4 @@
-import sewer, tile, grid, math
+import sewer, tile, node, grid, math
 from collections import deque
 from dataclasses import dataclass
 
@@ -37,7 +37,7 @@ class Algorithm:
         for _ in range(drains_to_place):
             cost_info = cost_queue.popleft()
 
-            grid.sewer[cost_info.y][cost_info.x] = sewer.SewerTile.DRAIN
+            grid.sewer[cost_info.y][cost_info.x] = node.Node(cost_info.y, cost_info.x, False, sewer.SewerTile.DRAIN)
 
 terrain = grid.generate_random_grid(25, 25)
 Algorithm.drain_placing_pass(terrain, Algorithm.scoring_pass(terrain), 5)

@@ -1,4 +1,4 @@
-import tile, sewer, random, shutil
+import tile, sewer, node, random, shutil
 from enum import Enum
 
 def generate_random_grid(width: int, height: int):
@@ -16,7 +16,7 @@ class Grid:
     def __init__(self, width: int, height: int):
 
         self.terrain = [[tile.TileData for _ in range(width)] for _ in range(height)]
-        self.sewer = [[sewer.SewerTile.NULL for _ in range(width)] for _ in range(height)]
+        self.sewer = [[node.Node for _ in range(width)] for _ in range(height)]
 
     def __str__(self):
         string = ""
@@ -32,3 +32,21 @@ class Grid:
             string += str(self.sewer[row]) + '\n'
 
         return string
+
+    def get_neighbours(self, node: node.Node):
+        neighbours = []
+
+        for y in range(y - 1, y + 2):
+
+            if y < 0 or y >= len(self.terrain):
+                continue
+
+            for x in range(x - 1, x + 2):
+
+                if x < 0 or x >= len(self.terrain[0]):
+                    continue
+
+                if x == node.x and y == node.y:
+                    continue
+
+                neighbours.append()

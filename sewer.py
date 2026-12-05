@@ -6,6 +6,9 @@ class SewerTile(Enum):
     DRAIN = 1
     PIPE = 2
 
+    def __str__(self):
+        return str(self.value)
+
     def __repr__(self):
         return str(self.value)
 
