@@ -46,16 +46,15 @@ class Algorithm:
 
     @staticmethod
     def connect_drains(grid: grid.Grid, drains: list[node.Node]):
-        for first in range(len(drains) - 1):
-            for second in range(first + 1, len(drains) - 1):
+        for first in range(len(drains)):
+            for second in range(first + 1, len(drains)):
                 path: list[node.Node] = pathfinding.AStar.find_path(grid, drains[first], drains[second])
 
                 for node in path:
-                    print("TRACE")
                     grid.sewer[node.y][node.x].tile = sewer.SewerTile.PIPE
 
 
 terrain = grid.generate_random_grid(25, 25)
 drains = Algorithm.drain_placing_pass(terrain, Algorithm.scoring_pass(terrain), 5)
 Algorithm.connect_drains(terrain, drains)
-# print(terrain)
+print(terrain)

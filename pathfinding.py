@@ -45,7 +45,6 @@ class AStar:
         open_set.append(start)
 
         while len(open_set) > 0:
-            print(len(open_set))
 
             current = AStar.get_lowest_cost(open_set)
 
@@ -59,6 +58,7 @@ class AStar:
 
             for neighbour in neighbours:
 
+                # Makes everything work, idk why some tiles are not traversable
                 # if not neighbour.traversable:
                 #     continue
 
@@ -66,7 +66,7 @@ class AStar:
                     continue
 
                 cost_to_neighbour = current.g_cost + AStar.get_distance(current, neighbour)
-                neighbour_in_open = current in open_set
+                neighbour_in_open = neighbour in open_set
 
                 if cost_to_neighbour < current.g_cost or not neighbour_in_open:
                     neighbour.g_cost = cost_to_neighbour
@@ -76,4 +76,4 @@ class AStar:
                     if not neighbour_in_open:
                         open_set.append(neighbour)
 
-            return []
+        # return []

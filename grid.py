@@ -19,6 +19,11 @@ class Grid:
         self.sewer = [[node.Node(x=x, y=y) for x in range(width)] for y in range(height)]
 
     def __str__(self):
+        RED = '\033[91m'
+        GREEN = '\033[92m'
+        YELLOW = '\033[93m'
+        RESET = '\033[0m'
+
         string = ""
 
         string += "-" * shutil.get_terminal_size().columns + "\nTERRAIN:\n"
@@ -31,7 +36,17 @@ class Grid:
         for row in range(len(self.sewer)):
             for col in range(len(self.sewer[row])):
                 x = self.sewer[row][col]
-                string += str(x.tile)
+
+                if x.tile == sewer.SewerTile.DRAIN:
+                    string += RED + str(x.tile) + RESET
+
+                elif x.tile == sewer.SewerTile.PIPE:
+                    string += GREEN + str(x.tile) + RESET
+
+                else:
+                    string += str(x.tile)
+
+                string += " "
 
             string += '\n'
 
@@ -56,3 +71,13 @@ class Grid:
                 neighbours.append(self.sewer[y][x])
 
         return neighbours
+
+    def clear(self):
+
+        for y in range(len(self.sewer)):
+
+            for x in range(len(self.sewer[0])):
+
+                if self.sewer[y][x].tile == sewer.SewerTile.NULL:
+                    self.sewer[y][x].h_cost = 0
+                    self.sewer[y][x].g_cost = 0
