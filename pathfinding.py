@@ -10,7 +10,7 @@ class AStar:
         lowest = set[0]
 
         for node in set:
-            if node.f_cost < lowest.f_cost:
+            if node.f_cost() < lowest.f_cost():
                 lowest = node
 
         return lowest
@@ -45,6 +45,7 @@ class AStar:
         open_set.append(start)
 
         while len(open_set) > 0:
+            print(len(open_set))
 
             current = AStar.get_lowest_cost(open_set)
 
@@ -54,12 +55,12 @@ class AStar:
             open_set.remove(current)
             closed_set.append(current)
 
-            neighbours: list[node.Node] = grid.get_neighbours()
+            neighbours: list[node.Node] = grid.get_neighbours(current)
 
             for neighbour in neighbours:
 
-                if not neighbour.traversable:
-                    continue
+                # if not neighbour.traversable:
+                #     continue
 
                 if neighbour in closed_set:
                     continue

@@ -31,19 +31,21 @@ class Grid:
         for row in range(len(self.sewer)):
             for col in range(len(self.sewer[row])):
                 x = self.sewer[row][col]
-                string += str(x.tile) + '\n'
+                string += str(x.tile)
+
+            string += '\n'
 
         return string
 
     def get_neighbours(self, node: node.Node):
         neighbours = []
 
-        for y in range(y - 1, y + 2):
+        for y in range(node.y - 1, node.y + 2):
 
             if y < 0 or y >= len(self.terrain):
                 continue
 
-            for x in range(x - 1, x + 2):
+            for x in range(node.x - 1, node.x + 2):
 
                 if x < 0 or x >= len(self.terrain[0]):
                     continue
@@ -52,3 +54,5 @@ class Grid:
                     continue
 
                 neighbours.append(self.sewer[y][x])
+
+        return neighbours
